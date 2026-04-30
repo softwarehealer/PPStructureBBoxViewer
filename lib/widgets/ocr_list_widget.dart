@@ -6,14 +6,20 @@ class OcrListWidget extends StatelessWidget {
   final List<OcrItem> items;
   final List<int> visibleIndexes;
   final int? selectedIndex;
+  final int? editingIndex;
   final ValueChanged<int> onTap;
+  final ValueChanged<int>? onEdit;
+  final ValueChanged<int>? onSave;
 
   const OcrListWidget({
     super.key,
     required this.items,
     required this.visibleIndexes,
     required this.selectedIndex,
+    this.editingIndex,
     required this.onTap,
+    this.onEdit,
+    this.onSave,
   });
 
   @override
@@ -39,6 +45,7 @@ class OcrListWidget extends StatelessWidget {
         final originalIndex = visibleIndexes[visibleIndex];
         final item = items[originalIndex];
         final isSelected = selectedIndex == originalIndex;
+        final isEditing = editingIndex == originalIndex;
         final rect = item.boundingRect;
         final confidence = (item.confidence * 100).toStringAsFixed(1);
 
@@ -80,6 +87,21 @@ class OcrListWidget extends StatelessWidget {
                       _ConfidenceBadge(
                         confidence: item.confidence,
                         label: '$confidence%',
+                      ),
+                      const SizedBox(width: 6),
+                      IconButton.filledTonal(
+                        tooltip: isEditing ? 'Save field' : 'Edit field',
+                        onPressed: () {
+                          if (isEditing) {
+                            onSave?.call(originalIndex);
+                          } else {
+                            onEdit?.call(originalIndex);
+                          }
+                        },
+                        icon: Icon(
+                          isEditing ? Icons.check : Icons.edit_outlined,
+                          size: 18,
+                        ),
                       ),
                     ],
                   ),

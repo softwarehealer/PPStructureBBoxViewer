@@ -7,4 +7,6 @@ class Point {
   factory Point.fromJson(List<dynamic> json) {
     return Point((json[0] as num).toDouble(), (json[1] as num).toDouble());
   }
+
+  List<double> toJson() => [x, y];
 }

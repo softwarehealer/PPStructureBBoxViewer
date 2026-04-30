@@ -1,5 +1,6 @@
-import 'point.dart';
 import 'package:flutter/material.dart';
+
+import 'point.dart';
 
 class OcrItem {
   final String text;
@@ -20,6 +21,26 @@ class OcrItem {
           .map((e) => Point.fromJson(e))
           .toList(),
     );
+  }
+
+  OcrItem copyWith({
+    String? text,
+    double? confidence,
+    List<Point>? textRegion,
+  }) {
+    return OcrItem(
+      text: text ?? this.text,
+      confidence: confidence ?? this.confidence,
+      textRegion: textRegion ?? this.textRegion,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'text': text,
+      'confidence': confidence,
+      'text_region': textRegion.map((point) => point.toJson()).toList(),
+    };
   }
 
   Rect get boundingRect {
