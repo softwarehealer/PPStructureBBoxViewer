@@ -19,9 +19,7 @@ class OcrPageResult {
     return OcrPageResult(
       type: json['type'],
       bbox: List<double>.from(json['bbox'].map((x) => x.toDouble())),
-      res: (json['res'] as List)
-          .map((e) => OcrItem.fromJson(e))
-          .toList(),
+      res: (json['res'] as List).map((e) => OcrItem.fromJson(e)).toList(),
       // imgIdx: json['img_idx'],
       // score: (json['score'] as num).toDouble(),
     );

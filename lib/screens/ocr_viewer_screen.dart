@@ -1,8 +1,63 @@
 import 'dart:convert';
+
 import 'package:flutter/material.dart';
+
+import '../models/ocr_item.dart';
 import '../models/ocr_page_result.dart';
-import '../widgets/ocr_list_widget.dart';
+import '../services/ocr_asset_loader.dart';
 import '../widgets/image_with_boxes.dart';
+import '../widgets/ocr_list_widget.dart';
+
+const _viewerImageAssets = [
+  'assets/viewer_images/proposal-page1.png',
+  'assets/viewer_images/proposal-page2.png',
+  'assets/viewer_images/proposal-page3.png',
+  'assets/viewer_images/proposal-page4.png',
+  'assets/viewer_images/proposal-page5.png',
+];
+
+const _viewerJsonAssets = [
+  'assets/viewer_jsons/proposal_page1.json',
+  'assets/viewer_jsons/proposal_page2.json',
+  'assets/viewer_jsons/proposal-page3.json',
+  'assets/viewer_jsons/proposal_page4.json',
+  'assets/viewer_jsons/proposal_page5.json',
+];
+
+final List<_ViewerPageSpec> _viewerPages = _buildViewerPages(
+  imageAssets: _viewerImageAssets,
+  jsonAssets: _viewerJsonAssets,
+);
+
+enum ConfidenceFilter { all, high, medium, low }
+
+extension ConfidenceFilterLabel on ConfidenceFilter {
+  String get label {
+    switch (this) {
+      case ConfidenceFilter.all:
+        return 'All';
+      case ConfidenceFilter.high:
+        return '>= 90%';
+      case ConfidenceFilter.medium:
+        return '70-89%';
+      case ConfidenceFilter.low:
+        return '< 70%';
+    }
+  }
+
+  bool accepts(double confidence) {
+    switch (this) {
+      case ConfidenceFilter.all:
+        return true;
+      case ConfidenceFilter.high:
+        return confidence >= 0.9;
+      case ConfidenceFilter.medium:
+        return confidence >= 0.7 && confidence < 0.9;
+      case ConfidenceFilter.low:
+        return confidence < 0.7;
+    }
+  }
+}
 
 class OcrViewerScreen extends StatefulWidget {
   const OcrViewerScreen({super.key});
@@ -12,8 +67,18 @@ class OcrViewerScreen extends StatefulWidget {
 }
 
 class _OcrViewerScreenState extends State<OcrViewerScreen> {
+  final TextEditingController _searchController = TextEditingController();
+
   OcrPageResult? data;
+  int selectedPageIndex = 0;
   int? selectedIndex;
+  String query = '';
+  ConfidenceFilter confidenceFilter = ConfidenceFilter.all;
+  bool isLoading = true;
+  String? errorMessage;
+  int _loadToken = 0;
+
+  _ViewerPageSpec get selectedPage => _viewerPages[selectedPageIndex];
 
   @override
   void initState() {
@@ -21,2351 +86,561 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
     loadJson();
   }
 
-  void loadJson() {
-    // 🔥 Replace this with your actual JSON
-    final jsonString = r'''
-    {
-    "type": "figure",
-    "bbox": [
-      20,
-      7,
-      1059,
-      1520
-    ],
-    "res": [
-      {
-        "text": "APPLICANT2",
-        "confidence": 0.9919822812080383,
-        "text_region": [
-          [
-            29.0,
-            46.0
-          ],
-          [
-            145.0,
-            46.0
-          ],
-          [
-            145.0,
-            74.0
-          ],
-          [
-            29.0,
-            74.0
-          ]
-        ]
-      },
-      {
-        "text": "CIF",
-        "confidence": 0.9874205589294434,
-        "text_region": [
-          [
-            25.0,
-            99.0
-          ],
-          [
-            52.0,
-            99.0
-          ],
-          [
-            52.0,
-            122.0
-          ],
-          [
-            25.0,
-            122.0
-          ]
-        ]
-      },
-      {
-        "text": "CIFmU654321",
-        "confidence": 0.7926961779594421,
-        "text_region": [
-          [
-            170.0,
-            96.0
-          ],
-          [
-            376.0,
-            94.0
-          ],
-          [
-            376.0,
-            124.0
-          ],
-          [
-            171.0,
-            125.0
-          ]
-        ]
-      },
-      {
-        "text": "TIN",
-        "confidence": 0.9988135695457458,
-        "text_region": [
-          [
-            567.0,
-            94.0
-          ],
-          [
-            602.0,
-            94.0
-          ],
-          [
-            602.0,
-            117.0
-          ],
-          [
-            567.0,
-            117.0
-          ]
-        ]
-      },
-      {
-        "text": "87654321",
-        "confidence": 0.9652855396270752,
-        "text_region": [
-          [
-            634.0,
-            91.0
-          ],
-          [
-            788.0,
-            91.0
-          ],
-          [
-            788.0,
-            119.0
-          ],
-          [
-            634.0,
-            119.0
-          ]
-        ]
-      },
-      {
-        "text": "New Customer",
-        "confidence": 0.9819667339324951,
-        "text_region": [
-          [
-            27.0,
-            142.0
-          ],
-          [
-            132.0,
-            142.0
-          ],
-          [
-            132.0,
-            160.0
-          ],
-          [
-            27.0,
-            160.0
-          ]
-        ]
-      },
-      {
-        "text": "Yes",
-        "confidence": 0.9965925216674805,
-        "text_region": [
-          [
-            194.0,
-            140.0
-          ],
-          [
-            230.0,
-            140.0
-          ],
-          [
-            230.0,
-            160.0
-          ],
-          [
-            194.0,
-            160.0
-          ]
-        ]
-      },
-      {
-        "text": "No",
-        "confidence": 0.6941872835159302,
-        "text_region": [
-          [
-            248.0,
-            139.0
-          ],
-          [
-            305.0,
-            139.0
-          ],
-          [
-            305.0,
-            162.0
-          ],
-          [
-            248.0,
-            162.0
-          ]
-        ]
-      },
-      {
-        "text": "VMrs",
-        "confidence": 0.7439417839050293,
-        "text_region": [
-          [
-            167.0,
-            173.0
-          ],
-          [
-            231.0,
-            173.0
-          ],
-          [
-            231.0,
-            203.0
-          ],
-          [
-            167.0,
-            203.0
-          ]
-        ]
-      },
-      {
-        "text": "Surname",
-        "confidence": 0.9994384050369263,
-        "text_region": [
-          [
-            533.0,
-            173.0
-          ],
-          [
-            604.0,
-            173.0
-          ],
-          [
-            604.0,
-            196.0
-          ],
-          [
-            533.0,
-            196.0
-          ]
-        ]
-      },
-      {
-        "text": "Unni",
-        "confidence": 0.9229549169540405,
-        "text_region": [
-          [
-            647.0,
-            166.0
-          ],
-          [
-            722.0,
-            161.0
-          ],
-          [
-            725.0,
-            197.0
-          ],
-          [
-            650.0,
-            202.0
-          ]
-        ]
-      },
-      {
-        "text": "Title",
-        "confidence": 0.9831347465515137,
-        "text_region": [
-          [
-            22.0,
-            180.0
-          ],
-          [
-            62.0,
-            180.0
-          ],
-          [
-            62.0,
-            205.0
-          ],
-          [
-            22.0,
-            205.0
-          ]
-        ]
-      },
-      {
-        "text": "Mr",
-        "confidence": 0.9988064765930176,
-        "text_region": [
-          [
-            113.0,
-            180.0
-          ],
-          [
-            142.0,
-            180.0
-          ],
-          [
-            142.0,
-            201.0
-          ],
-          [
-            113.0,
-            201.0
-          ]
-        ]
-      },
-      {
-        "text": "Miss",
-        "confidence": 0.9992613792419434,
-        "text_region": [
-          [
-            277.0,
-            178.0
-          ],
-          [
-            319.0,
-            178.0
-          ],
-          [
-            319.0,
-            203.0
-          ],
-          [
-            277.0,
-            203.0
-          ]
-        ]
-      },
-      {
-        "text": "Other",
-        "confidence": 0.9995424151420593,
-        "text_region": [
-          [
-            358.0,
-            177.0
-          ],
-          [
-            410.0,
-            177.0
-          ],
-          [
-            410.0,
-            201.0
-          ],
-          [
-            358.0,
-            201.0
-          ]
-        ]
-      },
-      {
-        "text": "First Nameslakshmi",
-        "confidence": 0.9638904929161072,
-        "text_region": [
-          [
-            20.0,
-            218.0
-          ],
-          [
-            236.0,
-            213.0
-          ],
-          [
-            237.0,
-            247.0
-          ],
-          [
-            21.0,
-            253.0
-          ]
-        ]
-      },
-      {
-        "text": " Maiden Name",
-        "confidence": 0.9281612038612366,
-        "text_region": [
-          [
-            527.0,
-            215.0
-          ],
-          [
-            629.0,
-            215.0
-          ],
-          [
-            629.0,
-            238.0
-          ],
-          [
-            527.0,
-            238.0
-          ]
-        ]
-      },
-      {
-        "text": "Date of Birth051081984",
-        "confidence": 0.9125742316246033,
-        "text_region": [
-          [
-            22.0,
-            256.0
-          ],
-          [
-            304.0,
-            256.0
-          ],
-          [
-            304.0,
-            289.0
-          ],
-          [
-            22.0,
-            289.0
-          ]
-        ]
-      },
-      {
-        "text": "Nc N9836543210987",
-        "confidence": 0.8667182922363281,
-        "text_region": [
-          [
-            526.0,
-            252.0
-          ],
-          [
-            984.0,
-            249.0
-          ],
-          [
-            984.0,
-            277.0
-          ],
-          [
-            527.0,
-            281.0
-          ]
-        ]
-      },
-      {
-        "text": "Birth Certificate No.",
-        "confidence": 0.9662646055221558,
-        "text_region": [
-          [
-            23.0,
-            302.0
-          ],
-          [
-            160.0,
-            300.0
-          ],
-          [
-            160.0,
-            323.0
-          ],
-          [
-            24.0,
-            325.0
-          ]
-        ]
-      },
-      {
-        "text": "BcMU19934567",
-        "confidence": 0.9311569333076477,
-        "text_region": [
-          [
-            211.0,
-            299.0
-          ],
-          [
-            438.0,
-            295.0
-          ],
-          [
-            439.0,
-            325.0
-          ],
-          [
-            211.0,
-            329.0
-          ]
-        ]
-      },
-      {
-        "text": "Date of Issuance12032022",
-        "confidence": 0.9182789921760559,
-        "text_region": [
-          [
-            525.0,
-            332.0
-          ],
-          [
-            813.0,
-            332.0
-          ],
-          [
-            813.0,
-            365.0
-          ],
-          [
-            525.0,
-            365.0
-          ]
-        ]
-      },
-      {
-        "text": "Passport No. (Foreigner)",
-        "confidence": 0.9995460510253906,
-        "text_region": [
-          [
-            24.0,
-            343.0
-          ],
-          [
-            197.0,
-            341.0
-          ],
-          [
-            198.0,
-            365.0
-          ],
-          [
-            24.0,
-            366.0
-          ]
-        ]
-      },
-      {
-        "text": "Residential status",
-        "confidence": 0.9809949398040771,
-        "text_region": [
-          [
-            25.0,
-            386.0
-          ],
-          [
-            149.0,
-            386.0
-          ],
-          [
-            149.0,
-            404.0
-          ],
-          [
-            25.0,
-            404.0
-          ]
-        ]
-      },
-      {
-        "text": "Mauritian Resident",
-        "confidence": 0.9934073686599731,
-        "text_region": [
-          [
-            224.0,
-            380.0
-          ],
-          [
-            376.0,
-            376.0
-          ],
-          [
-            377.0,
-            404.0
-          ],
-          [
-            225.0,
-            408.0
-          ]
-        ]
-      },
-      {
-        "text": "Foreigner Resident",
-        "confidence": 0.9893584847450256,
-        "text_region": [
-          [
-            422.0,
-            379.0
-          ],
-          [
-            560.0,
-            379.0
-          ],
-          [
-            560.0,
-            403.0
-          ],
-          [
-            422.0,
-            403.0
-          ]
-        ]
-      },
-      {
-        "text": "Mauritian Non-Resident",
-        "confidence": 0.9823646545410156,
-        "text_region": [
-          [
-            596.0,
-            378.0
-          ],
-          [
-            771.0,
-            378.0
-          ],
-          [
-            771.0,
-            401.0
-          ],
-          [
-            596.0,
-            401.0
-          ]
-        ]
-      },
-      {
-        "text": "Foreigner Non-Resident",
-        "confidence": 0.9994192719459534,
-        "text_region": [
-          [
-            815.0,
-            378.0
-          ],
-          [
-            980.0,
-            378.0
-          ],
-          [
-            980.0,
-            399.0
-          ],
-          [
-            815.0,
-            399.0
-          ]
-        ]
-      },
-      {
-        "text": "Place of Birth",
-        "confidence": 0.9997040033340454,
-        "text_region": [
-          [
-            22.0,
-            424.0
-          ],
-          [
-            119.0,
-            420.0
-          ],
-          [
-            120.0,
-            444.0
-          ],
-          [
-            23.0,
-            447.0
-          ]
-        ]
-      },
-      {
-        "text": "Curepipe",
-        "confidence": 0.9812941551208496,
-        "text_region": [
-          [
-            219.0,
-            421.0
-          ],
-          [
-            354.0,
-            421.0
-          ],
-          [
-            354.0,
-            449.0
-          ],
-          [
-            219.0,
-            449.0
-          ]
-        ]
-      },
-      {
-        "text": "NationalityMauritian",
-        "confidence": 0.9799535870552063,
-        "text_region": [
-          [
-            564.0,
-            417.0
-          ],
-          [
-            807.0,
-            417.0
-          ],
-          [
-            807.0,
-            446.0
-          ],
-          [
-            564.0,
-            446.0
-          ]
-        ]
-      },
-      {
-        "text": "Royal Road, Quatre Bornes, Plaines whems , Mauritius",
-        "confidence": 0.9326012134552002,
-        "text_region": [
-          [
-            201.0,
-            455.0
-          ],
-          [
-            918.0,
-            454.0
-          ],
-          [
-            918.0,
-            488.0
-          ],
-          [
-            201.0,
-            490.0
-          ]
-        ]
-      },
-      {
-        "text": " Permanent Address",
-        "confidence": 0.9757300615310669,
-        "text_region": [
-          [
-            22.0,
-            465.0
-          ],
-          [
-            165.0,
-            462.0
-          ],
-          [
-            166.0,
-            483.0
-          ],
-          [
-            22.0,
-            487.0
-          ]
-        ]
-      },
-      {
-        "text": "Mailing Address",
-        "confidence": 0.9977092146873474,
-        "text_region": [
-          [
-            23.0,
-            499.0
-          ],
-          [
-            138.0,
-            495.0
-          ],
-          [
-            139.0,
-            516.0
-          ],
-          [
-            24.0,
-            520.0
-          ]
-        ]
-      },
-      {
-        "text": "Same as above",
-        "confidence": 0.9240433573722839,
-        "text_region": [
-          [
-            215.0,
-            493.0
-          ],
-          [
-            439.0,
-            497.0
-          ],
-          [
-            438.0,
-            531.0
-          ],
-          [
-            214.0,
-            528.0
-          ]
-        ]
-      },
-      {
-        "text": "Utility bill in own name",
-        "confidence": 0.9768893122673035,
-        "text_region": [
-          [
-            24.0,
-            536.0
-          ],
-          [
-            187.0,
-            535.0
-          ],
-          [
-            187.0,
-            558.0
-          ],
-          [
-            24.0,
-            559.0
-          ]
-        ]
-      },
-      {
-        "text": "yes",
-        "confidence": 0.9283385872840881,
-        "text_region": [
-          [
-            213.0,
-            541.0
-          ],
-          [
-            268.0,
-            541.0
-          ],
-          [
-            268.0,
-            573.0
-          ],
-          [
-            213.0,
-            573.0
-          ]
-        ]
-      },
-      {
-        "text": "notp",
-        "confidence": 0.8061947822570801,
-        "text_region": [
-          [
-            29.0,
-            561.0
-          ],
-          [
-            62.0,
-            561.0
-          ],
-          [
-            62.0,
-            573.0
-          ],
-          [
-            29.0,
-            573.0
-          ]
-        ]
-      },
-      {
-        "text": "Marital Status",
-        "confidence": 0.9997824430465698,
-        "text_region": [
-          [
-            22.0,
-            584.0
-          ],
-          [
-            126.0,
-            581.0
-          ],
-          [
-            127.0,
-            604.0
-          ],
-          [
-            23.0,
-            607.0
-          ]
-        ]
-      },
-      {
-        "text": " SingleMarried",
-        "confidence": 0.9707526564598083,
-        "text_region": [
-          [
-            236.0,
-            579.0
-          ],
-          [
-            388.0,
-            577.0
-          ],
-          [
-            388.0,
-            607.0
-          ],
-          [
-            237.0,
-            609.0
-          ]
-        ]
-      },
-      {
-        "text": "Widowed",
-        "confidence": 0.9996928572654724,
-        "text_region": [
-          [
-            435.0,
-            582.0
-          ],
-          [
-            505.0,
-            582.0
-          ],
-          [
-            505.0,
-            607.0
-          ],
-          [
-            435.0,
-            607.0
-          ]
-        ]
-      },
-      {
-        "text": " Separated",
-        "confidence": 0.9769824147224426,
-        "text_region": [
-          [
-            553.0,
-            582.0
-          ],
-          [
-            629.0,
-            582.0
-          ],
-          [
-            629.0,
-            606.0
-          ],
-          [
-            553.0,
-            606.0
-          ]
-        ]
-      },
-      {
-        "text": "Divorced",
-        "confidence": 0.9993900060653687,
-        "text_region": [
-          [
-            675.0,
-            581.0
-          ],
-          [
-            741.0,
-            581.0
-          ],
-          [
-            741.0,
-            604.0
-          ],
-          [
-            675.0,
-            604.0
-          ]
-        ]
-      },
-      {
-        "text": "Other",
-        "confidence": 0.9968010187149048,
-        "text_region": [
-          [
-            790.0,
-            578.0
-          ],
-          [
-            839.0,
-            578.0
-          ],
-          [
-            839.0,
-            602.0
-          ],
-          [
-            790.0,
-            602.0
-          ]
-        ]
-      },
-      {
-        "text": "E-mail Address",
-        "confidence": 0.949134886264801,
-        "text_region": [
-          [
-            27.0,
-            627.0
-          ],
-          [
-            132.0,
-            627.0
-          ],
-          [
-            132.0,
-            645.0
-          ],
-          [
-            27.0,
-            645.0
-          ]
-        ]
-      },
-      {
-        "text": "lak3hmi.Unni @ email.mu",
-        "confidence": 0.9291760921478271,
-        "text_region": [
-          [
-            209.0,
-            622.0
-          ],
-          [
-            562.0,
-            622.0
-          ],
-          [
-            562.0,
-            650.0
-          ],
-          [
-            209.0,
-            650.0
-          ]
-        ]
-      },
-      {
-        "text": "Statement Delivery",
-        "confidence": 0.999650239944458,
-        "text_region": [
-          [
-            24.0,
-            655.0
-          ],
-          [
-            162.0,
-            657.0
-          ],
-          [
-            162.0,
-            680.0
-          ],
-          [
-            23.0,
-            678.0
-          ]
-        ]
-      },
-      {
-        "text": "Electronic",
-        "confidence": 0.9847935438156128,
-        "text_region": [
-          [
-            211.0,
-            663.0
-          ],
-          [
-            343.0,
-            663.0
-          ],
-          [
-            343.0,
-            691.0
-          ],
-          [
-            211.0,
-            691.0
-          ]
-        ]
-      },
-      {
-        "text": "(Paper or Electronic)",
-        "confidence": 0.9920094013214111,
-        "text_region": [
-          [
-            27.0,
-            681.0
-          ],
-          [
-            128.0,
-            681.0
-          ],
-          [
-            128.0,
-            698.0
-          ],
-          [
-            27.0,
-            698.0
-          ]
-        ]
-      },
-      {
-        "text": "Contact Details:",
-        "confidence": 0.9775282144546509,
-        "text_region": [
-          [
-            25.0,
-            706.0
-          ],
-          [
-            138.0,
-            703.0
-          ],
-          [
-            139.0,
-            726.0
-          ],
-          [
-            26.0,
-            730.0
-          ]
-        ]
-      },
-      {
-        "text": "Home",
-        "confidence": 0.9997838139533997,
-        "text_region": [
-          [
-            282.0,
-            705.0
-          ],
-          [
-            338.0,
-            705.0
-          ],
-          [
-            338.0,
-            733.0
-          ],
-          [
-            282.0,
-            733.0
-          ]
-        ]
-      },
-      {
-        "text": "Mobile",
-        "confidence": 0.9997627139091492,
-        "text_region": [
-          [
-            488.0,
-            703.0
-          ],
-          [
-            543.0,
-            703.0
-          ],
-          [
-            543.0,
-            728.0
-          ],
-          [
-            488.0,
-            728.0
-          ]
-        ]
-      },
-      {
-        "text": "Office",
-        "confidence": 0.9997684359550476,
-        "text_region": [
-          [
-            692.0,
-            701.0
-          ],
-          [
-            741.0,
-            701.0
-          ],
-          [
-            741.0,
-            726.0
-          ],
-          [
-            692.0,
-            726.0
-          ]
-        ]
-      },
-      {
-        "text": "Fax",
-        "confidence": 0.9972971081733704,
-        "text_region": [
-          [
-            901.0,
-            701.0
-          ],
-          [
-            933.0,
-            701.0
-          ],
-          [
-            933.0,
-            723.0
-          ],
-          [
-            901.0,
-            723.0
-          ]
-        ]
-      },
-      {
-        "text": "+230789 0454t230 1234 5675+230 8756 469+230 9765 8b4",
-        "confidence": 0.8832676410675049,
-        "text_region": [
-          [
-            202.0,
-            743.0
-          ],
-          [
-            1005.0,
-            732.0
-          ],
-          [
-            1006.0,
-            765.0
-          ],
-          [
-            203.0,
-            776.0
-          ]
-        ]
-      },
-      {
-        "text": "Mailing Address",
-        "confidence": 0.9933615326881409,
-        "text_region": [
-          [
-            27.0,
-            779.0
-          ],
-          [
-            140.0,
-            779.0
-          ],
-          [
-            140.0,
-            802.0
-          ],
-          [
-            27.0,
-            802.0
-          ]
-        ]
-      },
-      {
-        "text": "(f ijjerent from abov",
-        "confidence": 0.7593811750411987,
-        "text_region": [
-          [
-            29.0,
-            800.0
-          ],
-          [
-            121.0,
-            800.0
-          ],
-          [
-            121.0,
-            818.0
-          ],
-          [
-            29.0,
-            818.0
-          ]
-        ]
-      },
-      {
-        "text": "Occupation",
-        "confidence": 0.9996585845947266,
-        "text_region": [
-          [
-            25.0,
-            830.0
-          ],
-          [
-            111.0,
-            826.0
-          ],
-          [
-            112.0,
-            849.0
-          ],
-          [
-            26.0,
-            853.0
-          ]
-        ]
-      },
-      {
-        "text": "Accountant",
-        "confidence": 0.9885240793228149,
-        "text_region": [
-          [
-            214.0,
-            825.0
-          ],
-          [
-            383.0,
-            823.0
-          ],
-          [
-            383.0,
-            853.0
-          ],
-          [
-            215.0,
-            855.0
-          ]
-        ]
-      },
-      {
-        "text": "Employer's Name",
-        "confidence": 0.963050901889801,
-        "text_region": [
-          [
-            27.0,
-            870.0
-          ],
-          [
-            154.0,
-            870.0
-          ],
-          [
-            154.0,
-            893.0
-          ],
-          [
-            27.0,
-            893.0
-          ]
-        ]
-      },
-      {
-        "text": "Murchies retail Pvt Ltd",
-        "confidence": 0.9814724922180176,
-        "text_region": [
-          [
-            207.0,
-            865.0
-          ],
-          [
-            555.0,
-            858.0
-          ],
-          [
-            555.0,
-            891.0
-          ],
-          [
-            208.0,
-            898.0
-          ]
-        ]
-      },
-      {
-        "text": "Employer's Address",
-        "confidence": 0.9864794611930847,
-        "text_region": [
-          [
-            27.0,
-            909.0
-          ],
-          [
-            165.0,
-            907.0
-          ],
-          [
-            166.0,
-            931.0
-          ],
-          [
-            27.0,
-            932.0
-          ]
-        ]
-      },
-      {
-        "text": "Port Jouis, Mauritius",
-        "confidence": 0.9637913703918457,
-        "text_region": [
-          [
-            211.0,
-            903.0
-          ],
-          [
-            504.0,
-            899.0
-          ],
-          [
-            505.0,
-            932.0
-          ],
-          [
-            211.0,
-            936.0
-          ]
-        ]
-      },
-      {
-        "text": "Retoil",
-        "confidence": 0.9135667681694031,
-        "text_region": [
-          [
-            211.0,
-            942.0
-          ],
-          [
-            310.0,
-            942.0
-          ],
-          [
-            310.0,
-            977.0
-          ],
-          [
-            211.0,
-            977.0
-          ]
-        ]
-      },
-      {
-        "text": "Years in Business",
-        "confidence": 0.9989901185035706,
-        "text_region": [
-          [
-            528.0,
-            942.0
-          ],
-          [
-            654.0,
-            939.0
-          ],
-          [
-            655.0,
-            962.0
-          ],
-          [
-            529.0,
-            965.0
-          ]
-        ]
-      },
-      {
-        "text": "5",
-        "confidence": 0.9879988431930542,
-        "text_region": [
-          [
-            695.0,
-            937.0
-          ],
-          [
-            726.0,
-            937.0
-          ],
-          [
-            726.0,
-            965.0
-          ],
-          [
-            695.0,
-            965.0
-          ]
-        ]
-      },
-      {
-        "text": "Line of Business",
-        "confidence": 0.9955877065658569,
-        "text_region": [
-          [
-            27.0,
-            949.0
-          ],
-          [
-            143.0,
-            949.0
-          ],
-          [
-            143.0,
-            972.0
-          ],
-          [
-            27.0,
-            972.0
-          ]
-        ]
-      },
-      {
-        "text": "Initial Amount Deposit15,000 MUR",
-        "confidence": 0.9455232620239258,
-        "text_region": [
-          [
-            689.0,
-            973.0
-          ],
-          [
-            996.0,
-            977.0
-          ],
-          [
-            995.0,
-            1010.0
-          ],
-          [
-            688.0,
-            1006.0
-          ]
-        ]
-      },
-      {
-        "text": "Monthly income",
-        "confidence": 0.9959949851036072,
-        "text_region": [
-          [
-            30.0,
-            992.0
-          ],
-          [
-            142.0,
-            992.0
-          ],
-          [
-            142.0,
-            1010.0
-          ],
-          [
-            30.0,
-            1010.0
-          ]
-        ]
-      },
-      {
-        "text": "b0,00o MuRExpected Monthly Turnover90,000 MUR",
-        "confidence": 0.9299687743186951,
-        "text_region": [
-          [
-            202.0,
-            984.0
-          ],
-          [
-            653.0,
-            975.0
-          ],
-          [
-            653.0,
-            1008.0
-          ],
-          [
-            203.0,
-            1017.0
-          ]
-        ]
-      },
-      {
-        "text": "Source of funds",
-        "confidence": 0.9992730617523193,
-        "text_region": [
-          [
-            560.0,
-            1021.0
-          ],
-          [
-            680.0,
-            1020.0
-          ],
-          [
-            680.0,
-            1044.0
-          ],
-          [
-            561.0,
-            1046.0
-          ]
-        ]
-      },
-      {
-        "text": "Salary",
-        "confidence": 0.9745766520500183,
-        "text_region": [
-          [
-            697.0,
-            1012.0
-          ],
-          [
-            786.0,
-            1019.0
-          ],
-          [
-            783.0,
-            1053.0
-          ],
-          [
-            694.0,
-            1047.0
-          ]
-        ]
-      },
-      {
-        "text": "Purpose of account",
-        "confidence": 0.9700234532356262,
-        "text_region": [
-          [
-            25.0,
-            1032.0
-          ],
-          [
-            165.0,
-            1026.0
-          ],
-          [
-            166.0,
-            1049.0
-          ],
-          [
-            26.0,
-            1055.0
-          ]
-        ]
-      },
-      {
-        "text": "Household Savings",
-        "confidence": 0.9436727166175842,
-        "text_region": [
-          [
-            204.0,
-            1025.0
-          ],
-          [
-            425.0,
-            1025.0
-          ],
-          [
-            425.0,
-            1058.0
-          ],
-          [
-            204.0,
-            1058.0
-          ]
-        ]
-      },
-      {
-        "text": "JUNIOR ACCOUNT",
-        "confidence": 0.9690765738487244,
-        "text_region": [
-          [
-            32.0,
-            1077.0
-          ],
-          [
-            184.0,
-            1076.0
-          ],
-          [
-            184.0,
-            1101.0
-          ],
-          [
-            32.0,
-            1102.0
-          ]
-        ]
-      },
-      {
-        "text": "TIN44556673",
-        "confidence": 0.8516321778297424,
-        "text_region": [
-          [
-            564.0,
-            1114.0
-          ],
-          [
-            768.0,
-            1117.0
-          ],
-          [
-            767.0,
-            1150.0
-          ],
-          [
-            563.0,
-            1147.0
-          ]
-        ]
-      },
-      {
-        "text": "CIF",
-        "confidence": 0.9909504055976868,
-        "text_region": [
-          [
-            29.0,
-            1127.0
-          ],
-          [
-            56.0,
-            1127.0
-          ],
-          [
-            56.0,
-            1150.0
-          ],
-          [
-            29.0,
-            1150.0
-          ]
-        ]
-      },
-      {
-        "text": "CIFMU112233",
-        "confidence": 0.9368795156478882,
-        "text_region": [
-          [
-            174.0,
-            1124.0
-          ],
-          [
-            383.0,
-            1120.0
-          ],
-          [
-            383.0,
-            1148.0
-          ],
-          [
-            174.0,
-            1152.0
-          ]
-        ]
-      },
-      {
-        "text": "New Customer",
-        "confidence": 0.9673153758049011,
-        "text_region": [
-          [
-            32.0,
-            1170.0
-          ],
-          [
-            132.0,
-            1170.0
-          ],
-          [
-            132.0,
-            1188.0
-          ],
-          [
-            32.0,
-            1188.0
-          ]
-        ]
-      },
-      {
-        "text": "Yes",
-        "confidence": 0.9915869832038879,
-        "text_region": [
-          [
-            186.0,
-            1167.0
-          ],
-          [
-            226.0,
-            1167.0
-          ],
-          [
-            226.0,
-            1186.0
-          ],
-          [
-            186.0,
-            1186.0
-          ]
-        ]
-      },
-      {
-        "text": "No",
-        "confidence": 0.9938139915466309,
-        "text_region": [
-          [
-            268.0,
-            1162.0
-          ],
-          [
-            302.0,
-            1162.0
-          ],
-          [
-            302.0,
-            1190.0
-          ],
-          [
-            268.0,
-            1190.0
-          ]
-        ]
-      },
-      {
-        "text": "Tite",
-        "confidence": 0.9096744060516357,
-        "text_region": [
-          [
-            30.0,
-            1208.0
-          ],
-          [
-            66.0,
-            1208.0
-          ],
-          [
-            66.0,
-            1231.0
-          ],
-          [
-            30.0,
-            1231.0
-          ]
-        ]
-      },
-      {
-        "text": "Mr",
-        "confidence": 0.9739298820495605,
-        "text_region": [
-          [
-            177.0,
-            1203.0
-          ],
-          [
-            223.0,
-            1203.0
-          ],
-          [
-            223.0,
-            1228.0
-          ],
-          [
-            177.0,
-            1228.0
-          ]
-        ]
-      },
-      {
-        "text": "Miss",
-        "confidence": 0.9987053871154785,
-        "text_region": [
-          [
-            270.0,
-            1205.0
-          ],
-          [
-            312.0,
-            1205.0
-          ],
-          [
-            312.0,
-            1229.0
-          ],
-          [
-            270.0,
-            1229.0
-          ]
-        ]
-      },
-      {
-        "text": "First Names Muroi",
-        "confidence": 0.8788448572158813,
-        "text_region": [
-          [
-            25.0,
-            1241.0
-          ],
-          [
-            229.0,
-            1235.0
-          ],
-          [
-            230.0,
-            1275.0
-          ],
-          [
-            26.0,
-            1281.0
-          ]
-        ]
-      },
-      {
-        "text": "Surnames",
-        "confidence": 0.9985443353652954,
-        "text_region": [
-          [
-            530.0,
-            1242.0
-          ],
-          [
-            621.0,
-            1242.0
-          ],
-          [
-            621.0,
-            1266.0
-          ],
-          [
-            530.0,
-            1266.0
-          ]
-        ]
-      },
-      {
-        "text": "Unni",
-        "confidence": 0.939494252204895,
-        "text_region": [
-          [
-            628.0,
-            1238.0
-          ],
-          [
-            690.0,
-            1238.0
-          ],
-          [
-            690.0,
-            1267.0
-          ],
-          [
-            628.0,
-            1267.0
-          ]
-        ]
-      },
-      {
-        "text": "Date of Birth00202",
-        "confidence": 0.9088971614837646,
-        "text_region": [
-          [
-            29.0,
-            1275.0
-          ],
-          [
-            277.0,
-            1281.0
-          ],
-          [
-            276.0,
-            1315.0
-          ],
-          [
-            28.0,
-            1310.0
-          ]
-        ]
-      },
-      {
-        "text": "Nc29876543214567",
-        "confidence": 0.8761316537857056,
-        "text_region": [
-          [
-            525.0,
-            1277.0
-          ],
-          [
-            987.0,
-            1272.0
-          ],
-          [
-            987.0,
-            1307.0
-          ],
-          [
-            525.0,
-            1312.0
-          ]
-        ]
-      },
-      {
-        "text": "Birth Certificate No.",
-        "confidence": 0.9998652338981628,
-        "text_region": [
-          [
-            34.0,
-            1323.0
-          ],
-          [
-            167.0,
-            1323.0
-          ],
-          [
-            167.0,
-            1346.0
-          ],
-          [
-            34.0,
-            1346.0
-          ]
-        ]
-      },
-      {
-        "text": "BcMu20|823h",
-        "confidence": 0.6689948439598083,
-        "text_region": [
-          [
-            220.0,
-            1321.0
-          ],
-          [
-            430.0,
-            1325.0
-          ],
-          [
-            430.0,
-            1355.0
-          ],
-          [
-            219.0,
-            1351.0
-          ]
-        ]
-      },
-      {
-        "text": " Date of Issuance0122025",
-        "confidence": 0.9308648705482483,
-        "text_region": [
-          [
-            525.0,
-            1354.0
-          ],
-          [
-            798.0,
-            1358.0
-          ],
-          [
-            798.0,
-            1391.0
-          ],
-          [
-            525.0,
-            1388.0
-          ]
-        ]
-      },
-      {
-        "text": "Passport No. (Foreigner)",
-        "confidence": 0.9787024855613708,
-        "text_region": [
-          [
-            32.0,
-            1365.0
-          ],
-          [
-            202.0,
-            1363.0
-          ],
-          [
-            203.0,
-            1386.0
-          ],
-          [
-            32.0,
-            1388.0
-          ]
-        ]
-      },
-      {
-        "text": "Residential status",
-        "confidence": 0.9751039147377014,
-        "text_region": [
-          [
-            35.0,
-            1406.0
-          ],
-          [
-            155.0,
-            1406.0
-          ],
-          [
-            155.0,
-            1424.0
-          ],
-          [
-            35.0,
-            1424.0
-          ]
-        ]
-      },
-      {
-        "text": "Mauritian Resident",
-        "confidence": 0.992944061756134,
-        "text_region": [
-          [
-            223.0,
-            1403.0
-          ],
-          [
-            376.0,
-            1403.0
-          ],
-          [
-            376.0,
-            1426.0
-          ],
-          [
-            223.0,
-            1426.0
-          ]
-        ]
-      },
-      {
-        "text": "Foreigner Resident",
-        "confidence": 0.9681050777435303,
-        "text_region": [
-          [
-            418.0,
-            1401.0
-          ],
-          [
-            558.0,
-            1399.0
-          ],
-          [
-            559.0,
-            1424.0
-          ],
-          [
-            419.0,
-            1426.0
-          ]
-        ]
-      },
-      {
-        "text": "Mauritian Non-Resident",
-        "confidence": 0.9644289612770081,
-        "text_region": [
-          [
-            595.0,
-            1399.0
-          ],
-          [
-            769.0,
-            1396.0
-          ],
-          [
-            770.0,
-            1424.0
-          ],
-          [
-            596.0,
-            1427.0
-          ]
-        ]
-      },
-      {
-        "text": "Foreigner Non-Resident",
-        "confidence": 0.9913831949234009,
-        "text_region": [
-          [
-            810.0,
-            1403.0
-          ],
-          [
-            977.0,
-            1399.0
-          ],
-          [
-            977.0,
-            1420.0
-          ],
-          [
-            810.0,
-            1424.0
-          ]
-        ]
-      },
-      {
-        "text": " Place of Birth",
-        "confidence": 0.9631578922271729,
-        "text_region": [
-          [
-            34.0,
-            1442.0
-          ],
-          [
-            128.0,
-            1442.0
-          ],
-          [
-            128.0,
-            1465.0
-          ],
-          [
-            34.0,
-            1465.0
-          ]
-        ]
-      },
-      {
-        "text": "Rose Hill",
-        "confidence": 0.9805352687835693,
-        "text_region": [
-          [
-            214.0,
-            1440.0
-          ],
-          [
-            332.0,
-            1440.0
-          ],
-          [
-            332.0,
-            1470.0
-          ],
-          [
-            214.0,
-            1470.0
-          ]
-        ]
-      },
-      {
-        "text": "Nationality",
-        "confidence": 0.9873647093772888,
-        "text_region": [
-          [
-            528.0,
-            1440.0
-          ],
-          [
-            614.0,
-            1440.0
-          ],
-          [
-            614.0,
-            1467.0
-          ],
-          [
-            528.0,
-            1467.0
-          ]
-        ]
-      },
-      {
-        "text": "Mauritian",
-        "confidence": 0.988168478012085,
-        "text_region": [
-          [
-            650.0,
-            1434.0
-          ],
-          [
-            800.0,
-            1437.0
-          ],
-          [
-            799.0,
-            1472.0
-          ],
-          [
-            649.0,
-            1468.0
-          ]
-        ]
-      },
-      {
-        "text": "Permanent Address",
-        "confidence": 0.9998975396156311,
-        "text_region": [
-          [
-            34.0,
-            1483.0
-          ],
-          [
-            174.0,
-            1482.0
-          ],
-          [
-            174.0,
-            1505.0
-          ],
-          [
-            34.0,
-            1507.0
-          ]
-        ]
-      },
-      {
-        "text": "Royal Road, Quartre Bornes Plaines Wihemg, Nauritivs",
-        "confidence": 0.8901408910751343,
-        "text_region": [
-          [
-            208.0,
-            1478.0
-          ],
-          [
-            926.0,
-            1477.0
-          ],
-          [
-            926.0,
-            1511.0
-          ],
-          [
-            208.0,
-            1513.0
-          ]
-        ]
-      }
-    ],
-    "img_idx": 1,
-    "score": 0.971413791179657
+  @override
+  void reassemble() {
+    super.reassemble();
+    loadJson(showLoading: false);
   }
-    ''';
-    final parsed = json.decode(jsonString);
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> loadJson({bool showLoading = true, int? pageIndex}) async {
+    final targetIndex = pageIndex ?? selectedPageIndex;
+    final pageSpec = _viewerPages[targetIndex];
+    final token = ++_loadToken;
+
+    if (showLoading) {
+      setState(() {
+        isLoading = true;
+        errorMessage = null;
+      });
+    }
+
+    try {
+      final jsonString = await loadOcrJsonText(pageSpec.jsonAsset);
+      final parsed = json.decode(jsonString) as Map<String, dynamic>;
+      if (!mounted || token != _loadToken) return;
+      setState(() {
+        selectedPageIndex = targetIndex;
+        data = OcrPageResult.fromJson(parsed);
+        if (selectedIndex != null && selectedIndex! >= data!.res.length) {
+          selectedIndex = null;
+        }
+        _clearSelectionIfHidden();
+        isLoading = false;
+        errorMessage = null;
+      });
+    } catch (error) {
+      if (!mounted || token != _loadToken) return;
+      setState(() {
+        selectedPageIndex = targetIndex;
+        data = null;
+        errorMessage = 'Unable to load ${pageSpec.jsonAsset}: $error';
+        isLoading = false;
+      });
+    }
+  }
+
+  List<int> get _filteredIndexes {
+    final page = data;
+    if (page == null) return const [];
+
+    final normalizedQuery = query.trim().toLowerCase();
+    final indexes = <int>[];
+
+    for (var index = 0; index < page.res.length; index++) {
+      final item = page.res[index];
+      final matchesText =
+          normalizedQuery.isEmpty ||
+          item.text.toLowerCase().contains(normalizedQuery);
+      final matchesConfidence = confidenceFilter.accepts(item.confidence);
+
+      if (matchesText && matchesConfidence) {
+        indexes.add(index);
+      }
+    }
+
+    return indexes;
+  }
+
+  void _selectPage(int index) {
+    if (index == selectedPageIndex) return;
     setState(() {
-      data = OcrPageResult.fromJson(parsed);
+      selectedPageIndex = index;
+      selectedIndex = null;
+      data = null;
     });
+    loadJson(pageIndex: index);
+  }
+
+  void _setQuery(String value) {
+    setState(() {
+      query = value;
+      _clearSelectionIfHidden();
+    });
+  }
+
+  void _setConfidenceFilter(ConfidenceFilter filter) {
+    setState(() {
+      confidenceFilter = filter;
+      _clearSelectionIfHidden();
+    });
+  }
+
+  void _clearSelectionIfHidden() {
+    final selected = selectedIndex;
+    if (selected != null && !_filteredIndexes.contains(selected)) {
+      selectedIndex = null;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (data == null) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
-    }
+    final theme = Theme.of(context);
+    final page = data;
+    final filteredIndexes = _filteredIndexes;
+    final selectedItem = selectedIndex == null || page == null
+        ? null
+        : page.res[selectedIndex!];
 
     return Scaffold(
-      body: Row(
-        children: [
-          // LEFT PANEL
-          SizedBox(
-            width: 300,
-            child: OcrListWidget(
-              items: data!.res,
-              selectedIndex: selectedIndex,
-              onTap: (index) {
-                setState(() {
-                  selectedIndex = index;
-                });
-              },
+      backgroundColor: const Color(0xFFF4F6F8),
+      body: SafeArea(
+        child: Column(
+          children: [
+            _Header(
+              pageLabel: selectedPage.label,
+              totalCount: page?.res.length ?? 0,
+              visibleCount: filteredIndexes.length,
+              selectedItem: selectedItem,
             ),
-          ),
+            _PageTabs(
+              pages: _viewerPages,
+              selectedIndex: selectedPageIndex,
+              onSelected: _selectPage,
+            ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: _buildContent(theme, page, filteredIndexes),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
-          // RIGHT PANEL
-          Expanded(
-            child: ImageWithBoxes(
-              imagePath: "assets/images/abc_ramya_page2.jpg", // your image
-              items: data!.res,
-              selectedIndex: selectedIndex,
-              bbox: data!.bbox,
+  Widget _buildContent(
+    ThemeData theme,
+    OcrPageResult? page,
+    List<int> filteredIndexes,
+  ) {
+    if (isLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    if (errorMessage != null || page == null) {
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 560),
+          child: Card(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.error_outline,
+                    size: 40,
+                    color: theme.colorScheme.error,
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'OCR data failed to load',
+                    style: theme.textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    errorMessage ?? 'No OCR data was found.',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                  const SizedBox(height: 20),
+                  FilledButton.icon(
+                    onPressed: () => loadJson(),
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Retry'),
+                  ),
+                ],
+              ),
             ),
           ),
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        SizedBox(
+          width: 360,
+          child: _InspectorPanel(
+            controller: _searchController,
+            query: query,
+            filter: confidenceFilter,
+            jsonAsset: selectedPage.jsonAsset,
+            onQueryChanged: _setQuery,
+            onFilterChanged: _setConfidenceFilter,
+            child: OcrListWidget(
+              items: page.res,
+              visibleIndexes: filteredIndexes,
+              selectedIndex: selectedIndex,
+              onTap: (index) => setState(() => selectedIndex = index),
+            ),
+          ),
+        ),
+        const SizedBox(width: 16),
+        Expanded(
+          child: ImageWithBoxes(
+            key: ValueKey(selectedPage.imageAsset),
+            imagePath: selectedPage.imageAsset,
+            items: page.res,
+            selectedIndex: selectedIndex,
+            bbox: page.bbox,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _Header extends StatelessWidget {
+  final String pageLabel;
+  final int totalCount;
+  final int visibleCount;
+  final OcrItem? selectedItem;
+
+  const _Header({
+    required this.pageLabel,
+    required this.totalCount,
+    required this.visibleCount,
+    required this.selectedItem,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final selected = selectedItem;
+
+    return Container(
+      height: 76,
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(bottom: BorderSide(color: Color(0xFFE3E7EC))),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.primary.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(
+              Icons.document_scanner_outlined,
+              color: theme.colorScheme.primary,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'OCR Box Viewer',
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '$pageLabel - $visibleCount visible of $totalCount OCR items',
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: Colors.black54,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (selected != null)
+            Container(
+              constraints: const BoxConstraints(maxWidth: 420),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFF1F1),
+                border: Border.all(color: const Color(0xFFFFD1D1)),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.gps_fixed,
+                    color: Color(0xFFD92D20),
+                    size: 18,
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      '${selected.text} - ${(selected.confidence * 100).toStringAsFixed(1)}%',
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
         ],
       ),
     );
   }
+}
+
+class _PageTabs extends StatelessWidget {
+  final List<_ViewerPageSpec> pages;
+  final int selectedIndex;
+  final ValueChanged<int> onSelected;
+
+  const _PageTabs({
+    required this.pages,
+    required this.selectedIndex,
+    required this.onSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 58,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      alignment: Alignment.centerLeft,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: pages.length,
+        separatorBuilder: (_, index) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          final page = pages[index];
+          final isSelected = selectedIndex == index;
+
+          return Material(
+            color: isSelected ? const Color(0xFF111827) : Colors.white,
+            borderRadius: BorderRadius.circular(8),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: () => onSelected(index),
+              child: Container(
+                constraints: const BoxConstraints(minWidth: 108),
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                decoration: BoxDecoration(
+                  border: Border.all(
+                    color: isSelected
+                        ? const Color(0xFF111827)
+                        : const Color(0xFFD8DEE6),
+                  ),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                alignment: Alignment.center,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.image_outlined,
+                      size: 18,
+                      color: isSelected ? Colors.white : Colors.black54,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      page.label,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: isSelected ? Colors.white : Colors.black87,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _InspectorPanel extends StatelessWidget {
+  final TextEditingController controller;
+  final String query;
+  final ConfidenceFilter filter;
+  final String jsonAsset;
+  final ValueChanged<String> onQueryChanged;
+  final ValueChanged<ConfidenceFilter> onFilterChanged;
+  final Widget child;
+
+  const _InspectorPanel({
+    required this.controller,
+    required this.query,
+    required this.filter,
+    required this.jsonAsset,
+    required this.onQueryChanged,
+    required this.onFilterChanged,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: const Color(0xFFE3E7EC)),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'OCR results',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  _assetName(jsonAsset),
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: Colors.black54,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: controller,
+                  onChanged: onQueryChanged,
+                  decoration: InputDecoration(
+                    hintText: 'Search text',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: query.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear search',
+                            onPressed: () {
+                              controller.clear();
+                              onQueryChanged('');
+                            },
+                            icon: const Icon(Icons.close),
+                          ),
+                    isDense: true,
+                    filled: true,
+                    fillColor: const Color(0xFFF7F9FB),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: const BorderSide(color: Color(0xFFD8DEE6)),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: const BorderSide(color: Color(0xFFD8DEE6)),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: ConfidenceFilter.values.map((value) {
+                    return ChoiceChip(
+                      label: Text(value.label),
+                      selected: filter == value,
+                      onSelected: (_) => onFilterChanged(value),
+                    );
+                  }).toList(),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: Color(0xFFE3E7EC)),
+          Expanded(child: child),
+        ],
+      ),
+    );
+  }
+}
+
+class _ViewerPageSpec {
+  final String key;
+  final String label;
+  final String imageAsset;
+  final String jsonAsset;
+
+  const _ViewerPageSpec({
+    required this.key,
+    required this.label,
+    required this.imageAsset,
+    required this.jsonAsset,
+  });
+}
+
+List<_ViewerPageSpec> _buildViewerPages({
+  required List<String> imageAssets,
+  required List<String> jsonAssets,
+}) {
+  final jsonByKey = {
+    for (final jsonAsset in jsonAssets) _assetKey(jsonAsset): jsonAsset,
+  };
+
+  return imageAssets
+      .map((imageAsset) {
+        final key = _assetKey(imageAsset);
+        final jsonAsset = jsonByKey[key];
+        if (jsonAsset == null) {
+          throw StateError('No OCR JSON asset found for $imageAsset');
+        }
+
+        return _ViewerPageSpec(
+          key: key,
+          label: _labelFromKey(key),
+          imageAsset: imageAsset,
+          jsonAsset: jsonAsset,
+        );
+      })
+      .toList(growable: false);
+}
+
+String _assetKey(String path) {
+  final fileName = _assetName(path);
+  final dotIndex = fileName.lastIndexOf('.');
+  final stem = dotIndex == -1 ? fileName : fileName.substring(0, dotIndex);
+  return stem.replaceAll('_', '-').toLowerCase();
+}
+
+String _assetName(String path) {
+  final slashIndex = path.lastIndexOf('/');
+  return slashIndex == -1 ? path : path.substring(slashIndex + 1);
+}
+
+String _labelFromKey(String key) {
+  final pageMatch = RegExp(r'page-?(\d+)$').firstMatch(key);
+  if (pageMatch != null) {
+    return 'Page ${pageMatch.group(1)}';
+  }
+
+  return key
+      .split('-')
+      .where((part) => part.isNotEmpty)
+      .map((part) => part[0].toUpperCase() + part.substring(1))
+      .join(' ');
 }

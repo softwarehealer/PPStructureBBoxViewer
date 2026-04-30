@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+
 import '../models/ocr_item.dart';
 
 class BBoxPainter extends CustomPainter {
@@ -10,42 +11,45 @@ class BBoxPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    // 👉 If nothing selected → draw nothing
-    if (selectedIndex == null) return;
+    final selected = selectedIndex;
+    if (selected == null || selected < 0 || selected >= items.length) return;
+    if (bbox.length < 4 || bbox[2] == 0 || bbox[3] == 0) return;
 
-    final scaleX = size.width / (bbox[2]+10);
-    final scaleY = size.height / bbox[3];
+    final scaleX = size.width / bbox[2];
+    final scaleY = size.height / (bbox[3]+00);
+    final sourceRect = items[selected].boundingRect.inflate(4);
+    final scaledRect = Rect.fromLTRB(
+      sourceRect.left * scaleX,
+      sourceRect.top * scaleY,
+      sourceRect.right * scaleX,
+      sourceRect.bottom * scaleY,
+    );
 
-    final paint = Paint()
-      ..color = Colors.red
+    final fillPaint = Paint()
+      ..isAntiAlias = true
+      ..color = const Color(0xFFD92D20).withValues(alpha: 0.12)
+      ..style = PaintingStyle.fill;
+
+    final strokePaint = Paint()
+      ..isAntiAlias = true
+      ..color = const Color(0xFFD92D20)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 3;
+      ..strokeWidth = 2.5;
 
-    final item = items[selectedIndex!];
-
-    double minX = double.infinity;
-    double minY = double.infinity;
-    double maxX = 0;
-    double maxY = 0;
-
-    for (final p in item.textRegion) {
-      if (p.x < minX) minX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.x > maxX) maxX = p.x;
-      if (p.y > maxY) maxY = p.y;
-    }
-
-    const double padX = 4; // horizontal padding
-    const double padY = 4; // vertical padding
-
-    final left = (minX * scaleX) - padX;
-    final top = (minY * scaleY) - padY;
-    final width = ((maxX - minX) * scaleX) + (padX * .5);
-    final height = ((maxY - minY) * scaleY) + (padY * .5);
-
-    canvas.drawRect(Rect.fromLTWH(left, top, width, height), paint);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(scaledRect, const Radius.circular(3)),
+      fillPaint,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(scaledRect, const Radius.circular(3)),
+      strokePaint,
+    );
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => true;
+  bool shouldRepaint(covariant BBoxPainter oldDelegate) {
+    return oldDelegate.items != items ||
+        oldDelegate.selectedIndex != selectedIndex ||
+        oldDelegate.bbox != bbox;
+  }
 }
