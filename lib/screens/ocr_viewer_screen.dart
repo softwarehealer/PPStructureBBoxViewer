@@ -6,61 +6,20 @@ import 'package:flutter/services.dart';
 import '../models/ocr_item.dart';
 import '../models/ocr_page_result.dart';
 import '../models/point.dart' as ocr;
-import '../services/ocr_asset_loader.dart';
+import '../services/generic_json_parser.dart';
+import '../services/local_file_picker.dart';
 import '../widgets/image_with_boxes.dart';
 import '../widgets/ocr_list_widget.dart';
 
-const _viewerImageAssets = [
-  'assets/viewer_images/proposal-page1.png',
-  'assets/viewer_images/proposal-page2.png',
-  'assets/viewer_images/proposal-page3.png',
-  'assets/viewer_images/proposal-page4.png',
-  'assets/viewer_images/proposal-page5.png',
-];
+enum ViewerMode { images, pdf, imported }
 
-const _viewerJsonAssets = [
-  'assets/viewer_jsons/proposal_page1.json',
-  'assets/viewer_jsons/proposal_page2.json',
-  'assets/viewer_jsons/proposal-page3.json',
-  'assets/viewer_jsons/proposal_page4.json',
-  'assets/viewer_jsons/proposal_page5.json',
-];
+enum _JsonSource { files, paste }
 
-final List<_ViewerPageSpec> _viewerPages = _buildViewerPages(
-  imageAssets: _viewerImageAssets,
-  jsonAssets: _viewerJsonAssets,
-);
+class _JsonInput {
+  final String name;
+  final String text;
 
-enum ConfidenceFilter { all, high, medium, low }
-
-enum ViewerMode { images, pdf }
-
-extension ConfidenceFilterLabel on ConfidenceFilter {
-  String get label {
-    switch (this) {
-      case ConfidenceFilter.all:
-        return 'All';
-      case ConfidenceFilter.high:
-        return '>= 90%';
-      case ConfidenceFilter.medium:
-        return '70-89%';
-      case ConfidenceFilter.low:
-        return '< 70%';
-    }
-  }
-
-  bool accepts(double confidence) {
-    switch (this) {
-      case ConfidenceFilter.all:
-        return true;
-      case ConfidenceFilter.high:
-        return confidence >= 0.9;
-      case ConfidenceFilter.medium:
-        return confidence >= 0.7 && confidence < 0.9;
-      case ConfidenceFilter.low:
-        return confidence < 0.7;
-    }
-  }
+  const _JsonInput({required this.name, required this.text});
 }
 
 class OcrViewerScreen extends StatefulWidget {
@@ -74,84 +33,59 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
   final TextEditingController _searchController = TextEditingController();
 
   OcrPageResult? data;
-  final List<OcrPageResult?> pageData = List<OcrPageResult?>.filled(
-    _viewerPages.length,
-    null,
-  );
+  final List<_ViewerPageSpec> importedPages = [];
+  final List<OcrPageResult?> importedPageData = [];
+  final List<Uint8List?> importedImageBytes = [];
+  final List<_ViewerPageSpec> customPages = [];
+  final List<OcrPageResult?> customPageData = [];
+  final List<Uint8List?> customImageBytes = [];
   int selectedPageIndex = 0;
   int? selectedIndex;
   int? editingIndex;
   List<ocr.Point>? draftTextRegion;
   String? draftText;
   String query = '';
-  ConfidenceFilter confidenceFilter = ConfidenceFilter.all;
   ViewerMode viewerMode = ViewerMode.images;
-  bool isLoading = true;
-  bool isPdfLoading = false;
+  bool isLoading = false;
   String? errorMessage;
-  String? pdfErrorMessage;
-  int _loadToken = 0;
 
-  _ViewerPageSpec get selectedPage => _viewerPages[selectedPageIndex];
+  bool get _isCustomMode => viewerMode == ViewerMode.imported;
+
+  List<_ViewerPageSpec> get _activePages =>
+      _isCustomMode ? customPages : importedPages;
+
+  List<OcrPageResult?> get _activePageData =>
+      _isCustomMode ? customPageData : importedPageData;
+
+  List<Uint8List?> get _activeImageBytes =>
+      _isCustomMode ? customImageBytes : importedImageBytes;
+
+  _ViewerPageSpec? get selectedPage {
+    final pages = _activePages;
+    if (selectedPageIndex < 0 || selectedPageIndex >= pages.length) return null;
+    return pages[selectedPageIndex];
+  }
+
+  Uint8List? _imageBytesForPage(int index) {
+    final bytes = _activeImageBytes;
+    if (index < 0 || index >= bytes.length) return null;
+    return bytes[index];
+  }
 
   @override
   void initState() {
     super.initState();
-    loadJson();
   }
 
   @override
   void reassemble() {
     super.reassemble();
-    loadJson(showLoading: false);
   }
 
   @override
   void dispose() {
     _searchController.dispose();
     super.dispose();
-  }
-
-  Future<void> loadJson({bool showLoading = true, int? pageIndex}) async {
-    final targetIndex = pageIndex ?? selectedPageIndex;
-    final pageSpec = _viewerPages[targetIndex];
-    final token = ++_loadToken;
-
-    if (showLoading) {
-      setState(() {
-        isLoading = true;
-        errorMessage = null;
-      });
-    }
-
-    try {
-      final jsonString = await loadOcrJsonText(pageSpec.jsonAsset);
-      final parsed = json.decode(jsonString) as Map<String, dynamic>;
-      if (!mounted || token != _loadToken) return;
-      final loadedPage = OcrPageResult.fromJson(parsed);
-      setState(() {
-        selectedPageIndex = targetIndex;
-        data = loadedPage;
-        pageData[targetIndex] = loadedPage;
-        editingIndex = null;
-        draftTextRegion = null;
-        draftText = null;
-        if (selectedIndex != null && selectedIndex! >= data!.res.length) {
-          selectedIndex = null;
-        }
-        _clearSelectionIfHidden();
-        isLoading = false;
-        errorMessage = null;
-      });
-    } catch (error) {
-      if (!mounted || token != _loadToken) return;
-      setState(() {
-        selectedPageIndex = targetIndex;
-        data = null;
-        errorMessage = 'Unable to load ${pageSpec.jsonAsset}: $error';
-        isLoading = false;
-      });
-    }
   }
 
   List<int> get _filteredIndexes {
@@ -166,9 +100,8 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
       final matchesText =
           normalizedQuery.isEmpty ||
           item.text.toLowerCase().contains(normalizedQuery);
-      final matchesConfidence = confidenceFilter.accepts(item.confidence);
 
-      if (matchesText && matchesConfidence) {
+      if (matchesText) {
         indexes.add(index);
       }
     }
@@ -180,8 +113,10 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
     final normalizedQuery = query.trim().toLowerCase();
     final entries = <_PdfFieldEntry>[];
 
-    for (var pageIndex = 0; pageIndex < pageData.length; pageIndex++) {
-      final page = pageData[pageIndex];
+    final activeData = _activePageData;
+    final activePages = _activePages;
+    for (var pageIndex = 0; pageIndex < activeData.length; pageIndex++) {
+      final page = activeData[pageIndex];
       if (page == null) continue;
 
       for (var itemIndex = 0; itemIndex < page.res.length; itemIndex++) {
@@ -195,15 +130,14 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
         final matchesText =
             normalizedQuery.isEmpty ||
             item.text.toLowerCase().contains(normalizedQuery);
-        final matchesConfidence = confidenceFilter.accepts(item.confidence);
-        if (!matchesText || !matchesConfidence) continue;
+        if (!matchesText) continue;
 
         entries.add(
           _PdfFieldEntry(
             pageIndex: pageIndex,
             itemIndex: itemIndex,
             item: item,
-            pageLabel: _viewerPages[pageIndex].label,
+            pageLabel: activePages[pageIndex].label,
           ),
         );
       }
@@ -213,6 +147,8 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
   }
 
   void _selectPage(int index) {
+    final activeData = _activePageData;
+    if (index < 0 || index >= activeData.length) return;
     if (index == selectedPageIndex) return;
     setState(() {
       selectedPageIndex = index;
@@ -220,24 +156,14 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
       editingIndex = null;
       draftTextRegion = null;
       draftText = null;
-      data = pageData[index];
+      data = activeData[index];
       isLoading = data == null;
     });
-    if (pageData[index] == null) {
-      loadJson(pageIndex: index);
-    }
   }
 
   void _setQuery(String value) {
     setState(() {
       query = value;
-      _clearSelectionIfHidden();
-    });
-  }
-
-  void _setConfidenceFilter(ConfidenceFilter filter) {
-    setState(() {
-      confidenceFilter = filter;
       _clearSelectionIfHidden();
     });
   }
@@ -258,7 +184,7 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
         selectedPageIndex == entry.pageIndex && editingIndex == entry.itemIndex;
     setState(() {
       selectedPageIndex = entry.pageIndex;
-      data = pageData[entry.pageIndex];
+      data = _activePageData[entry.pageIndex];
       selectedIndex = entry.itemIndex;
       if (!keepDraft) {
         editingIndex = null;
@@ -291,7 +217,7 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
   void _startEditingPdfItem(_PdfFieldEntry entry) {
     setState(() {
       selectedPageIndex = entry.pageIndex;
-      data = pageData[entry.pageIndex];
+      data = _activePageData[entry.pageIndex];
       selectedIndex = entry.itemIndex;
     });
     _startEditingItem(entry.itemIndex);
@@ -332,7 +258,7 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
 
     setState(() {
       data = updatedPage;
-      pageData[selectedPageIndex] = updatedPage;
+      _activePageData[selectedPageIndex] = updatedPage;
       selectedIndex = selected;
       editingIndex = null;
       draftTextRegion = null;
@@ -357,19 +283,120 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
     _saveEditingSelected();
   }
 
+  void _createField() {
+    final page = data;
+    if (page == null) return;
+
+    final width = page.bbox.length >= 3 ? page.bbox[2] : 1000.0;
+    final height = page.bbox.length >= 4 ? page.bbox[3] : 1400.0;
+    final left = (width / 2) - 80;
+    final top = (height / 2) - 18;
+    final rect = Rect.fromLTWH(left, top, 160, 36);
+    final newItem = OcrItem(
+      text: 'new_field_${page.res.length + 1}',
+      confidence: 1,
+      hasConfidence: false,
+      textRegion: _rectToTextRegion(rect),
+    );
+    final updatedPage = page.copyWith(res: [...page.res, newItem]);
+    final newIndex = updatedPage.res.length - 1;
+
+    setState(() {
+      data = updatedPage;
+      _activePageData[selectedPageIndex] = updatedPage;
+      selectedIndex = newIndex;
+      editingIndex = newIndex;
+      draftText = newItem.text;
+      draftTextRegion = List<ocr.Point>.of(newItem.textRegion);
+    });
+  }
+
   Future<void> _copyCurrentJson() async {
     final page = data;
     if (page == null) return;
 
     const encoder = JsonEncoder.withIndent('  ');
     await Clipboard.setData(
-      ClipboardData(text: encoder.convert(page.toJson())),
+      ClipboardData(text: encoder.convert(_exportCurrentPageJson(page))),
     );
     if (!mounted) return;
 
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('${selectedPage.label} JSON copied')),
+      SnackBar(content: Text('${selectedPage?.label ?? 'Page'} JSON copied')),
     );
+  }
+
+  Object _exportCurrentPageJson(OcrPageResult page) {
+    if (viewerMode != ViewerMode.imported || page.sourceJson == null) {
+      return page.toJson();
+    }
+
+    final exported = json.decode(json.encode(page.sourceJson));
+    for (final item in page.res) {
+      final path = item.sourcePath;
+      final value = _regionForSourceFormat(item);
+      if (path == null || path.isEmpty) {
+        _setTopLevelValue(exported, item.text, value);
+      } else {
+        _setNestedValue(exported, path, value, replacementKey: item.text);
+      }
+    }
+    return exported ?? page.toJson();
+  }
+
+  Object _regionForSourceFormat(OcrItem item) {
+    final rect = item.boundingRect;
+    switch (item.sourceBoxFormat) {
+      case 'flat4':
+        return [rect.left, rect.top, rect.right, rect.bottom];
+      case 'points2':
+        return [
+          [rect.left, rect.top],
+          [rect.right, rect.bottom],
+        ];
+      case 'points4':
+      default:
+        return item.textRegion.map((point) => point.toJson()).toList();
+    }
+  }
+
+  void _setTopLevelValue(Object? target, String key, Object value) {
+    if (target is Map) {
+      target[key] = value;
+    }
+  }
+
+  void _setNestedValue(
+    Object? target,
+    List<Object> path,
+    Object value, {
+    String? replacementKey,
+  }) {
+    Object? current = target;
+    for (var index = 0; index < path.length - 1; index++) {
+      final key = path[index];
+      if (current is Map) {
+        current = current[key];
+      } else if (current is List && key is int) {
+        if (key < 0 || key >= current.length) return;
+        current = current[key];
+      } else {
+        return;
+      }
+    }
+
+    final last = path.last;
+    if (current is Map) {
+      if (replacementKey != null && replacementKey.isNotEmpty && last is! int) {
+        current.remove(last);
+        current[replacementKey] = value;
+      } else {
+        current[last] = value;
+      }
+    } else if (current is List && last is int) {
+      if (last < 0 || last >= current.length) return;
+      current[last] = value;
+    }
   }
 
   Future<void> _setViewerMode(ViewerMode mode) async {
@@ -377,43 +404,257 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
 
     setState(() {
       viewerMode = mode;
+      selectedPageIndex = 0;
+      selectedIndex = null;
       editingIndex = null;
       draftTextRegion = null;
       draftText = null;
+      final activeData = _activePageData;
+      data = activeData.isEmpty ? null : activeData.first;
+      isLoading = false;
     });
 
-    if (mode == ViewerMode.pdf) {
-      await _ensurePdfPagesLoaded();
+    if (_activePages.isEmpty) {
+      await _importFiles();
     }
   }
 
-  Future<void> _ensurePdfPagesLoaded() async {
-    if (pageData.every((page) => page != null)) return;
-
+  void _clearWorkingSet() {
     setState(() {
-      isPdfLoading = true;
-      pdfErrorMessage = null;
-    });
-
-    try {
-      for (var index = 0; index < _viewerPages.length; index++) {
-        if (pageData[index] != null) continue;
-        final jsonString = await loadOcrJsonText(_viewerPages[index].jsonAsset);
-        final parsed = json.decode(jsonString) as Map<String, dynamic>;
-        pageData[index] = OcrPageResult.fromJson(parsed);
+      if (viewerMode == ViewerMode.imported) {
+        customPages.clear();
+        customPageData.clear();
+        customImageBytes.clear();
+      } else {
+        importedPages.clear();
+        importedPageData.clear();
+        importedImageBytes.clear();
       }
+      selectedPageIndex = 0;
+      selectedIndex = null;
+      editingIndex = null;
+      draftTextRegion = null;
+      draftText = null;
+      data = null;
+      errorMessage = null;
+      isLoading = false;
+    });
+  }
+
+  Future<void> _importFiles() async {
+    final imageFiles = await pickLocalFiles(
+      extensions: const ['png', 'jpg', 'jpeg', 'webp'],
+      dialogTitle: 'Select image files in page order',
+    );
+    if (imageFiles.isEmpty) return;
+
+    final jsonInputs = await _pickJsonInputs(imageFiles.length);
+    if (jsonInputs.isEmpty) return;
+
+    if (jsonInputs.length != imageFiles.length) {
       if (!mounted) return;
-      setState(() {
-        data = pageData[selectedPageIndex];
-        isLoading = data == null;
-        isPdfLoading = false;
-      });
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        pdfErrorMessage = 'Unable to load PDF mode pages: $error';
-        isPdfLoading = false;
-      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Select or paste exactly ${imageFiles.length} JSON file${imageFiles.length == 1 ? '' : 's'} to match the images.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    final pages = <_ViewerPageSpec>[];
+    final loaded = <OcrPageResult?>[];
+    final imageBytes = <Uint8List?>[];
+    for (var index = 0; index < imageFiles.length; index++) {
+      final jsonInput = jsonInputs[index];
+      final imageFile = imageFiles[index];
+      final jsonString = jsonInput.text;
+      late final Object? parsed;
+      try {
+        parsed = json.decode(jsonString);
+      } on FormatException catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Invalid JSON for image ${index + 1}: ${error.message}',
+            ),
+          ),
+        );
+        return;
+      }
+      final label = 'Imported ${index + 1}';
+      pages.add(
+        _ViewerPageSpec(
+          key: 'imported-$index',
+          label: label,
+          imageAsset: imageFile.path ?? imageFile.name,
+          jsonAsset: jsonInput.name,
+        ),
+      );
+      loaded.add(_parseImportedJson(parsed, pageName: jsonInput.name));
+      imageBytes.add(imageFile.bytes);
+    }
+
+    if (!mounted) return;
+    setState(() {
+      final targetPages = _isCustomMode ? customPages : importedPages;
+      final targetData = _isCustomMode ? customPageData : importedPageData;
+      final targetBytes = _isCustomMode ? customImageBytes : importedImageBytes;
+      targetPages
+        ..clear()
+        ..addAll(pages);
+      targetData
+        ..clear()
+        ..addAll(loaded);
+      targetBytes
+        ..clear()
+        ..addAll(imageBytes);
+      selectedPageIndex = 0;
+      selectedIndex = null;
+      editingIndex = null;
+      draftTextRegion = null;
+      draftText = null;
+      data = targetData.first;
+      isLoading = false;
+      errorMessage = null;
+    });
+  }
+
+  OcrPageResult _parseImportedJson(Object? parsed, {required String pageName}) {
+    if (viewerMode == ViewerMode.imported) {
+      return parseGenericOcrJson(
+        parsed,
+        pageName: pageName,
+        preferPaddleResult: false,
+      );
+    }
+
+    if (parsed is Map<String, dynamic>) {
+      try {
+        return OcrPageResult.fromJson(parsed);
+      } catch (_) {
+        return parseGenericOcrJson(parsed, pageName: pageName);
+      }
+    }
+
+    return parseGenericOcrJson(parsed, pageName: pageName);
+  }
+
+  Future<List<_JsonInput>> _pickJsonInputs(int expectedCount) async {
+    final source = await showDialog<_JsonSource>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Add JSON for selected images'),
+          content: Text(
+            'You selected $expectedCount image${expectedCount == 1 ? '' : 's'}. Add matching JSON in the same order.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cancel'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.of(context).pop(_JsonSource.paste),
+              icon: const Icon(Icons.content_paste),
+              label: const Text('Paste JSON'),
+            ),
+            FilledButton.icon(
+              onPressed: () => Navigator.of(context).pop(_JsonSource.files),
+              icon: const Icon(Icons.folder_open),
+              label: const Text('Open JSON files'),
+            ),
+          ],
+        );
+      },
+    );
+
+    switch (source) {
+      case _JsonSource.files:
+        final jsonFiles = await pickLocalFiles(
+          extensions: const ['json'],
+          dialogTitle: 'Select JSON files in matching page order',
+        );
+        return jsonFiles
+            .map(
+              (file) => _JsonInput(
+                name: file.path ?? file.name,
+                text: utf8.decode(file.bytes),
+              ),
+            )
+            .toList();
+      case _JsonSource.paste:
+        return _pasteJsonInputs(expectedCount);
+      case null:
+        return const [];
+    }
+  }
+
+  Future<List<_JsonInput>> _pasteJsonInputs(int expectedCount) async {
+    final controllers = List.generate(
+      expectedCount,
+      (_) => TextEditingController(),
+    );
+    try {
+      final result = await showDialog<List<_JsonInput>>(
+        context: context,
+        builder: (context) {
+          return AlertDialog(
+            title: const Text('Paste JSON'),
+            content: SizedBox(
+              width: 680,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (var index = 0; index < expectedCount; index++) ...[
+                      TextField(
+                        controller: controllers[index],
+                        minLines: 4,
+                        maxLines: 8,
+                        decoration: InputDecoration(
+                          labelText: 'JSON for image ${index + 1}',
+                          alignLabelWithHint: true,
+                          border: const OutlineInputBorder(),
+                        ),
+                      ),
+                      if (index != expectedCount - 1)
+                        const SizedBox(height: 12),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  final inputs = <_JsonInput>[];
+                  for (var index = 0; index < controllers.length; index++) {
+                    final text = controllers[index].text.trim();
+                    if (text.isEmpty) continue;
+                    inputs.add(
+                      _JsonInput(name: 'pasted_${index + 1}.json', text: text),
+                    );
+                  }
+                  Navigator.of(context).pop(inputs);
+                },
+                child: const Text('Use pasted JSON'),
+              ),
+            ],
+          );
+        },
+      );
+      return result ?? const [];
+    } finally {
+      for (final controller in controllers) {
+        controller.dispose();
+      }
     }
   }
 
@@ -442,7 +683,8 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
     final page = data;
     final filteredIndexes = _filteredIndexes;
     final pdfEntries = _filteredPdfEntries;
-    final pdfTotalCount = pageData.fold<int>(
+    final activeData = _activePageData;
+    final pdfTotalCount = activeData.fold<int>(
       0,
       (count, page) => count + (page?.res.length ?? 0),
     );
@@ -458,7 +700,7 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
             _Header(
               pageLabel: viewerMode == ViewerMode.pdf
                   ? 'PDF'
-                  : selectedPage.label,
+                  : selectedPage?.label ?? 'Imported',
               totalCount: viewerMode == ViewerMode.pdf
                   ? pdfTotalCount
                   : page?.res.length ?? 0,
@@ -467,10 +709,14 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
                   : filteredIndexes.length,
               selectedItem: selectedItem,
             ),
-            _ViewerModeBar(mode: viewerMode, onModeSelected: _setViewerMode),
-            if (viewerMode == ViewerMode.images)
+            _ViewerModeBar(
+              mode: viewerMode,
+              onModeSelected: _setViewerMode,
+              onClear: _clearWorkingSet,
+            ),
+            if (viewerMode != ViewerMode.pdf && _activePages.isNotEmpty)
               _PageTabs(
-                pages: _viewerPages,
+                pages: _activePages,
                 selectedIndex: selectedPageIndex,
                 onSelected: _selectPage,
               ),
@@ -491,6 +737,16 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
     OcrPageResult? page,
     List<int> filteredIndexes,
   ) {
+    if (_activePages.isEmpty) {
+      return Center(
+        child: FilledButton.icon(
+          onPressed: _importFiles,
+          icon: const Icon(Icons.folder_open),
+          label: const Text('Import images and JSON'),
+        ),
+      );
+    }
+
     if (isLoading) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -517,15 +773,16 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    errorMessage ?? 'No OCR data was found.',
+                    errorMessage ??
+                        'Import images and matching JSON files to begin.',
                     textAlign: TextAlign.center,
                     style: theme.textTheme.bodyMedium,
                   ),
                   const SizedBox(height: 20),
                   FilledButton.icon(
-                    onPressed: () => loadJson(),
-                    icon: const Icon(Icons.refresh),
-                    label: const Text('Retry'),
+                    onPressed: _importFiles,
+                    icon: const Icon(Icons.folder_open),
+                    label: const Text('Import files'),
                   ),
                 ],
               ),
@@ -558,18 +815,17 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
           child: _InspectorPanel(
             controller: _searchController,
             query: query,
-            filter: confidenceFilter,
             sourceLabel: viewerMode == ViewerMode.pdf
                 ? 'All viewer JSON fields'
-                : selectedPage.jsonAsset,
+                : selectedPage?.jsonAsset ?? 'Imported fields',
             selectedItem: isEditing ? editorItem : null,
             isEditing: isEditing,
             onQueryChanged: _setQuery,
-            onFilterChanged: _setConfidenceFilter,
             onStartEdit: _startEditingSelected,
             onDraftTextChanged: _updateDraftText,
             onDraftRectChanged: _updateDraftRect,
             onSaveEdit: _saveEditingSelected,
+            onCreateField: _createField,
             onCopyJson: _copyCurrentJson,
             child: viewerMode == ViewerMode.pdf
                 ? _PdfConsolidatedList(
@@ -605,24 +861,14 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
     bool isEditing,
   ) {
     if (viewerMode == ViewerMode.pdf) {
-      if (pdfErrorMessage != null) {
-        return _InlineErrorCard(
-          message: pdfErrorMessage!,
-          onRetry: _ensurePdfPagesLoaded,
-        );
-      }
-
-      if (isPdfLoading || pageData.any((page) => page == null)) {
-        return const Center(child: CircularProgressIndicator());
-      }
-
       final pdfPages = <PdfImagePage>[];
-      for (var index = 0; index < _viewerPages.length; index++) {
-        final pageDataItem = pageData[index];
+      for (var index = 0; index < _activePages.length; index++) {
+        final pageDataItem = _activePageData[index];
         if (pageDataItem == null) continue;
         pdfPages.add(
           PdfImagePage(
-            imagePath: _viewerPages[index].imageAsset,
+            imagePath: _activePages[index].imageAsset,
+            imageBytes: _imageBytesForPage(index),
             items: index == selectedPageIndex ? visibleItems : pageDataItem.res,
             bbox: pageDataItem.bbox,
           ),
@@ -640,8 +886,9 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
     }
 
     return ImageWithBoxes(
-      key: ValueKey(selectedPage.imageAsset),
-      imagePath: selectedPage.imageAsset,
+      key: ValueKey(selectedPage?.imageAsset),
+      imagePath: selectedPage?.imageAsset ?? '',
+      imageBytes: _imageBytesForPage(selectedPageIndex),
       items: visibleItems,
       selectedIndex: selectedIndex,
       bbox: page.bbox,
@@ -733,7 +980,9 @@ class _Header extends StatelessWidget {
                   const SizedBox(width: 8),
                   Flexible(
                     child: Text(
-                      '${selected.text} - ${(selected.confidence * 100).toStringAsFixed(1)}%',
+                      selected.hasConfidence
+                          ? '${selected.text} - ${(selected.confidence * 100).toStringAsFixed(1)}%'
+                          : selected.text,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodyMedium?.copyWith(
                         fontWeight: FontWeight.w600,
@@ -752,8 +1001,13 @@ class _Header extends StatelessWidget {
 class _ViewerModeBar extends StatelessWidget {
   final ViewerMode mode;
   final ValueChanged<ViewerMode> onModeSelected;
+  final VoidCallback onClear;
 
-  const _ViewerModeBar({required this.mode, required this.onModeSelected});
+  const _ViewerModeBar({
+    required this.mode,
+    required this.onModeSelected,
+    required this.onClear,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -761,54 +1015,36 @@ class _ViewerModeBar extends StatelessWidget {
       height: 54,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       alignment: Alignment.centerLeft,
-      child: SegmentedButton<ViewerMode>(
-        segments: const [
-          ButtonSegment(
-            value: ViewerMode.images,
-            icon: Icon(Icons.image_outlined),
-            label: Text('Images'),
-          ),
-          ButtonSegment(
-            value: ViewerMode.pdf,
-            icon: Icon(Icons.picture_as_pdf_outlined),
-            label: Text('PDF'),
-          ),
-        ],
-        selected: {mode},
-        onSelectionChanged: (selection) => onModeSelected(selection.first),
-      ),
-    );
-  }
-}
-
-class _InlineErrorCard extends StatelessWidget {
-  final String message;
-  final VoidCallback onRetry;
-
-  const _InlineErrorCard({required this.message, required this.onRetry});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Center(
-      child: Card(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.error_outline, color: theme.colorScheme.error),
-              const SizedBox(height: 10),
-              Text(message, textAlign: TextAlign.center),
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                onPressed: onRetry,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Retry'),
+      child: Row(
+        children: [
+          SegmentedButton<ViewerMode>(
+            segments: const [
+              ButtonSegment(
+                value: ViewerMode.images,
+                icon: Icon(Icons.image_outlined),
+                label: Text('PPStructure Image'),
+              ),
+              ButtonSegment(
+                value: ViewerMode.pdf,
+                icon: Icon(Icons.picture_as_pdf_outlined),
+                label: Text('PPStructure PDF'),
+              ),
+              ButtonSegment(
+                value: ViewerMode.imported,
+                icon: Icon(Icons.folder_open),
+                label: Text('Import Custom'),
               ),
             ],
+            selected: {mode},
+            onSelectionChanged: (selection) => onModeSelected(selection.first),
           ),
-        ),
+          const SizedBox(width: 10),
+          OutlinedButton.icon(
+            onPressed: onClear,
+            icon: const Icon(Icons.clear_all),
+            label: const Text('Clear'),
+          ),
+        ],
       ),
     );
   }
@@ -888,32 +1124,30 @@ class _PageTabs extends StatelessWidget {
 class _InspectorPanel extends StatelessWidget {
   final TextEditingController controller;
   final String query;
-  final ConfidenceFilter filter;
   final String sourceLabel;
   final OcrItem? selectedItem;
   final bool isEditing;
   final ValueChanged<String> onQueryChanged;
-  final ValueChanged<ConfidenceFilter> onFilterChanged;
   final VoidCallback onStartEdit;
   final ValueChanged<String> onDraftTextChanged;
   final ValueChanged<Rect> onDraftRectChanged;
   final VoidCallback onSaveEdit;
+  final VoidCallback onCreateField;
   final VoidCallback onCopyJson;
   final Widget child;
 
   const _InspectorPanel({
     required this.controller,
     required this.query,
-    required this.filter,
     required this.sourceLabel,
     required this.selectedItem,
     required this.isEditing,
     required this.onQueryChanged,
-    required this.onFilterChanged,
     required this.onStartEdit,
     required this.onDraftTextChanged,
     required this.onDraftRectChanged,
     required this.onSaveEdit,
+    required this.onCreateField,
     required this.onCopyJson,
     required this.child,
   });
@@ -965,6 +1199,12 @@ class _InspectorPanel extends StatelessWidget {
                       onPressed: onCopyJson,
                       icon: const Icon(Icons.copy),
                     ),
+                    const SizedBox(width: 6),
+                    IconButton.filledTonal(
+                      tooltip: 'Create field',
+                      onPressed: onCreateField,
+                      icon: const Icon(Icons.add_box_outlined),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 12),
@@ -996,18 +1236,6 @@ class _InspectorPanel extends StatelessWidget {
                       borderSide: const BorderSide(color: Color(0xFFD8DEE6)),
                     ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: ConfidenceFilter.values.map((value) {
-                    return ChoiceChip(
-                      label: Text(value.label),
-                      selected: filter == value,
-                      onSelected: (_) => onFilterChanged(value),
-                    );
-                  }).toList(),
                 ),
                 if (isEditing && selectedItem != null) ...[
                   const SizedBox(height: 12),
@@ -1134,11 +1362,13 @@ class _PdfConsolidatedList extends StatelessWidget {
                       const SizedBox(width: 8),
                       _PageBadge(label: entry.pageLabel),
                       const SizedBox(width: 6),
-                      _ConfidenceBadge(
-                        confidence: item.confidence,
-                        label: '$confidence%',
-                      ),
-                      const SizedBox(width: 6),
+                      if (item.hasConfidence) ...[
+                        _ConfidenceBadge(
+                          confidence: item.confidence,
+                          label: '$confidence%',
+                        ),
+                        const SizedBox(width: 6),
+                      ],
                       IconButton.filledTonal(
                         tooltip: isEditing ? 'Save field' : 'Edit field',
                         onPressed: () =>
@@ -1373,7 +1603,7 @@ class _SelectedBoxEditor extends StatelessWidget {
   }
 }
 
-class _CoordinateField extends StatelessWidget {
+class _CoordinateField extends StatefulWidget {
   final String label;
   final double value;
   final bool isEditing;
@@ -1387,25 +1617,85 @@ class _CoordinateField extends StatelessWidget {
   });
 
   @override
+  State<_CoordinateField> createState() => _CoordinateFieldState();
+}
+
+class _CoordinateFieldState extends State<_CoordinateField> {
+  late final TextEditingController _controller;
+  late final FocusNode _focusNode;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.value.toStringAsFixed(1));
+    _focusNode = FocusNode();
+  }
+
+  @override
+  void didUpdateWidget(covariant _CoordinateField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if ((oldWidget.value - widget.value).abs() > 0.01 &&
+        (!_focusNode.hasFocus || !widget.isEditing)) {
+      _controller.text = widget.value.toStringAsFixed(1);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return TextFormField(
-      key: ValueKey('$label-${value.toStringAsFixed(2)}'),
-      initialValue: value.toStringAsFixed(1),
-      readOnly: !isEditing,
+      controller: _controller,
+      focusNode: _focusNode,
+      readOnly: !widget.isEditing,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
       decoration: InputDecoration(
-        labelText: label,
-        suffixIcon: isEditing ? const Icon(Icons.keyboard_return) : null,
+        labelText: widget.label,
+        suffixIcon: widget.isEditing
+            ? SizedBox(
+                width: 40,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    InkWell(
+                      onTap: () => _nudge(1),
+                      child: const Icon(Icons.keyboard_arrow_up, size: 18),
+                    ),
+                    InkWell(
+                      onTap: () => _nudge(-1),
+                      child: const Icon(Icons.keyboard_arrow_down, size: 18),
+                    ),
+                  ],
+                ),
+              )
+            : null,
         isDense: true,
         filled: true,
-        fillColor: isEditing ? Colors.white : const Color(0xFFEFF3F7),
+        fillColor: widget.isEditing ? Colors.white : const Color(0xFFEFF3F7),
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
       ),
-      onFieldSubmitted: (text) {
-        final parsed = double.tryParse(text.trim());
-        if (parsed != null) onChanged(parsed);
-      },
+      onChanged: widget.isEditing ? _handleTextChanged : null,
     );
+  }
+
+  void _handleTextChanged(String text) {
+    final parsed = double.tryParse(text.trim());
+    if (parsed != null) widget.onChanged(parsed);
+  }
+
+  void _nudge(double delta) {
+    final current = double.tryParse(_controller.text.trim()) ?? widget.value;
+    final updated = current + delta;
+    _controller.text = updated.toStringAsFixed(1);
+    _controller.selection = TextSelection.collapsed(
+      offset: _controller.text.length,
+    );
+    widget.onChanged(updated);
   }
 }
 
@@ -1421,32 +1711,6 @@ class _ViewerPageSpec {
     required this.imageAsset,
     required this.jsonAsset,
   });
-}
-
-List<_ViewerPageSpec> _buildViewerPages({
-  required List<String> imageAssets,
-  required List<String> jsonAssets,
-}) {
-  final jsonByKey = {
-    for (final jsonAsset in jsonAssets) _assetKey(jsonAsset): jsonAsset,
-  };
-
-  return imageAssets
-      .map((imageAsset) {
-        final key = _assetKey(imageAsset);
-        final jsonAsset = jsonByKey[key];
-        if (jsonAsset == null) {
-          throw StateError('No OCR JSON asset found for $imageAsset');
-        }
-
-        return _ViewerPageSpec(
-          key: key,
-          label: _labelFromKey(key),
-          imageAsset: imageAsset,
-          jsonAsset: jsonAsset,
-        );
-      })
-      .toList(growable: false);
 }
 
 List<ocr.Point> _rectToTextRegion(Rect rect) {
@@ -1465,27 +1729,7 @@ List<ocr.Point> _rectToTextRegion(Rect rect) {
   ];
 }
 
-String _assetKey(String path) {
-  final fileName = _assetName(path);
-  final dotIndex = fileName.lastIndexOf('.');
-  final stem = dotIndex == -1 ? fileName : fileName.substring(0, dotIndex);
-  return stem.replaceAll('_', '-').toLowerCase();
-}
-
 String _assetName(String path) {
   final slashIndex = path.lastIndexOf('/');
   return slashIndex == -1 ? path : path.substring(slashIndex + 1);
-}
-
-String _labelFromKey(String key) {
-  final pageMatch = RegExp(r'page-?(\d+)$').firstMatch(key);
-  if (pageMatch != null) {
-    return 'Page ${pageMatch.group(1)}';
-  }
-
-  return key
-      .split('-')
-      .where((part) => part.isNotEmpty)
-      .map((part) => part[0].toUpperCase() + part.substring(1))
-      .join(' ');
 }

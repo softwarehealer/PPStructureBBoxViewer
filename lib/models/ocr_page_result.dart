@@ -6,6 +6,7 @@ class OcrPageResult {
   final List<OcrItem> res;
   final int? imgIdx;
   final double? score;
+  final Object? sourceJson;
 
   OcrPageResult({
     required this.type,
@@ -13,6 +14,7 @@ class OcrPageResult {
     required this.res,
     this.imgIdx,
     this.score,
+    this.sourceJson,
   });
 
   factory OcrPageResult.fromJson(Map<String, dynamic> json) {
@@ -31,6 +33,7 @@ class OcrPageResult {
     List<OcrItem>? res,
     int? imgIdx,
     double? score,
+    Object? sourceJson,
   }) {
     return OcrPageResult(
       type: type ?? this.type,
@@ -38,6 +41,7 @@ class OcrPageResult {
       res: res ?? this.res,
       imgIdx: imgIdx ?? this.imgIdx,
       score: score ?? this.score,
+      sourceJson: sourceJson ?? this.sourceJson,
     );
   }
 

@@ -84,11 +84,13 @@ class OcrListWidget extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 10),
-                      _ConfidenceBadge(
-                        confidence: item.confidence,
-                        label: '$confidence%',
-                      ),
-                      const SizedBox(width: 6),
+                      if (item.hasConfidence) ...[
+                        _ConfidenceBadge(
+                          confidence: item.confidence,
+                          label: '$confidence%',
+                        ),
+                        const SizedBox(width: 6),
+                      ],
                       IconButton.filledTonal(
                         tooltip: isEditing ? 'Save field' : 'Edit field',
                         onPressed: () {

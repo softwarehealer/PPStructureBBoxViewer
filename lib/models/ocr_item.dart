@@ -5,18 +5,27 @@ import 'point.dart';
 class OcrItem {
   final String text;
   final double confidence;
+  final bool hasConfidence;
   final List<Point> textRegion;
+  final List<Object>? sourcePath;
+  final String? sourceBoxFormat;
 
   OcrItem({
     required this.text,
     required this.confidence,
+    this.hasConfidence = true,
     required this.textRegion,
+    this.sourcePath,
+    this.sourceBoxFormat,
   });
 
   factory OcrItem.fromJson(Map<String, dynamic> json) {
     return OcrItem(
       text: json['text'],
-      confidence: (json['confidence'] as num).toDouble(),
+      confidence: json['confidence'] == null
+          ? 1
+          : (json['confidence'] as num).toDouble(),
+      hasConfidence: json['confidence'] != null,
       textRegion: (json['text_region'] as List)
           .map((e) => Point.fromJson(e))
           .toList(),
@@ -26,19 +35,25 @@ class OcrItem {
   OcrItem copyWith({
     String? text,
     double? confidence,
+    bool? hasConfidence,
     List<Point>? textRegion,
+    List<Object>? sourcePath,
+    String? sourceBoxFormat,
   }) {
     return OcrItem(
       text: text ?? this.text,
       confidence: confidence ?? this.confidence,
+      hasConfidence: hasConfidence ?? this.hasConfidence,
       textRegion: textRegion ?? this.textRegion,
+      sourcePath: sourcePath ?? this.sourcePath,
+      sourceBoxFormat: sourceBoxFormat ?? this.sourceBoxFormat,
     );
   }
 
   Map<String, dynamic> toJson() {
     return {
       'text': text,
-      'confidence': confidence,
+      if (hasConfidence) 'confidence': confidence,
       'text_region': textRegion.map((point) => point.toJson()).toList(),
     };
   }

@@ -22,13 +22,10 @@ void main() {
     await pumpLoadedApp(tester);
 
     expect(find.text('OCR Box Viewer'), findsOneWidget);
-    expect(find.text('OCR results'), findsOneWidget);
+    expect(find.text('Import images and JSON'), findsOneWidget);
     expect(find.textContaining('visible of'), findsOneWidget);
-    expect(find.byType(TextField), findsOneWidget);
-    expect(find.text('All'), findsOneWidget);
-    expect(find.text('>= 90%'), findsOneWidget);
-    expect(find.text('70-89%'), findsOneWidget);
-    expect(find.text('< 70%'), findsOneWidget);
-    expect(find.byIcon(Icons.center_focus_strong), findsOneWidget);
+    expect(find.text('PPStructure Image'), findsOneWidget);
+    expect(find.text('PPStructure PDF'), findsOneWidget);
+    expect(find.text('Import Custom'), findsOneWidget);
   });
 }

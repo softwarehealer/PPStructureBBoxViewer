@@ -38,6 +38,7 @@ class BBoxPainter extends CustomPainter {
       ..isAntiAlias = true
       ..color = bboxOverlayColor
       ..style = PaintingStyle.stroke
+      ..style = PaintingStyle.stroke
       ..strokeWidth = isEditing ? 2 : 2.5;
 
     canvas.drawRRect(

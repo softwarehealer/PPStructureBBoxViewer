@@ -8,6 +8,7 @@ import '../painters/bbox_painter.dart';
 
 class ImageWithBoxes extends StatefulWidget {
   final String imagePath;
+  final Uint8List? imageBytes;
   final List<OcrItem> items;
   final int? selectedIndex;
   final List<double> bbox;
@@ -17,6 +18,7 @@ class ImageWithBoxes extends StatefulWidget {
   const ImageWithBoxes({
     super.key,
     required this.imagePath,
+    this.imageBytes,
     required this.items,
     required this.selectedIndex,
     required this.bbox,
@@ -30,11 +32,13 @@ class ImageWithBoxes extends StatefulWidget {
 
 class PdfImagePage {
   final String imagePath;
+  final Uint8List? imageBytes;
   final List<OcrItem> items;
   final List<double> bbox;
 
   const PdfImagePage({
     required this.imagePath,
+    this.imageBytes,
     required this.items,
     required this.bbox,
   });
@@ -72,6 +76,7 @@ class _PdfStackViewerState extends State<PdfStackViewer> {
   Offset? _dragStartPosition;
   Size? _dragSurfaceSize;
   int? _dragPageIndex;
+  List<ocr.Point>? _previewTextRegion;
 
   bool get _canEdit {
     final selectedPage = widget.selectedPageIndex;
@@ -97,6 +102,11 @@ class _PdfStackViewerState extends State<PdfStackViewer> {
   void didUpdateWidget(covariant PdfStackViewer oldWidget) {
     super.didUpdateWidget(oldWidget);
     _syncPageKeys();
+    if (oldWidget.selectedPageIndex != widget.selectedPageIndex ||
+        oldWidget.selectedItemIndex != widget.selectedItemIndex ||
+        oldWidget.isEditing != widget.isEditing) {
+      _previewTextRegion = null;
+    }
     if (oldWidget.selectedPageIndex != widget.selectedPageIndex) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _scrollSelectedPageIntoView();
@@ -190,6 +200,15 @@ class _PdfStackViewerState extends State<PdfStackViewer> {
     final page = widget.pages[index];
     final isSelectedPage = widget.selectedPageIndex == index;
     final canEditPage = _canEdit && isSelectedPage;
+    final pageItems = List<OcrItem>.of(page.items);
+    if (canEditPage &&
+        widget.selectedItemIndex != null &&
+        _previewTextRegion != null) {
+      pageItems[widget.selectedItemIndex!] =
+          pageItems[widget.selectedItemIndex!].copyWith(
+            textRegion: _previewTextRegion,
+          );
+    }
     final aspectRatio = page.bbox.length >= 4 && page.bbox[3] != 0
         ? page.bbox[2] / page.bbox[3]
         : 1.0;
@@ -226,7 +245,10 @@ class _PdfStackViewerState extends State<PdfStackViewer> {
                 return Stack(
                   children: [
                     Positioned.fill(
-                      child: Image.asset(page.imagePath, fit: BoxFit.fill),
+                      child: _ViewerImage(
+                        path: page.imagePath,
+                        bytes: page.imageBytes,
+                      ),
                     ),
                     Positioned.fill(
                       child: GestureDetector(
@@ -250,7 +272,7 @@ class _PdfStackViewerState extends State<PdfStackViewer> {
                       child: IgnorePointer(
                         child: CustomPaint(
                           painter: BBoxPainter(
-                            items: page.items,
+                            items: pageItems,
                             selectedIndex: isSelectedPage
                                 ? widget.selectedItemIndex
                                 : null,
@@ -366,16 +388,19 @@ class _PdfStackViewerState extends State<PdfStackViewer> {
       _applyDrag(startRect, localPosition - startPosition, mode),
       surfaceSize,
     );
-    widget.onTextRegionChanged?.call(
-      _screenRectToTextRegion(
+    setState(() {
+      _previewTextRegion = _screenRectToTextRegion(
         editedRect,
         surfaceSize,
         widget.pages[pageIndex].bbox,
-      ),
-    );
+      );
+    });
   }
 
   void _endDrag() {
+    if (_previewTextRegion != null) {
+      widget.onTextRegionChanged?.call(_previewTextRegion!);
+    }
     _dragMode = null;
     _dragStartRect = null;
     _dragStartPosition = null;
@@ -391,6 +416,7 @@ class _ImageWithBoxesState extends State<ImageWithBoxes> {
   Rect? _dragStartRect;
   Offset? _dragStartPosition;
   Size? _dragSurfaceSize;
+  List<ocr.Point>? _previewTextRegion;
 
   void _resetZoom() {
     _controller.value = Matrix4.identity();
@@ -403,6 +429,16 @@ class _ImageWithBoxesState extends State<ImageWithBoxes> {
   }
 
   @override
+  void didUpdateWidget(covariant ImageWithBoxes oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selectedIndex != widget.selectedIndex ||
+        oldWidget.isEditing != widget.isEditing ||
+        oldWidget.items != widget.items) {
+      _previewTextRegion = null;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final aspectRatio = widget.bbox.length >= 4 && widget.bbox[3] != 0
         ? widget.bbox[2] / widget.bbox[3]
@@ -412,6 +448,11 @@ class _ImageWithBoxesState extends State<ImageWithBoxes> {
         widget.selectedIndex != null &&
         widget.onTextRegionChanged != null &&
         _hasValidPageBox;
+    final visibleItems = List<OcrItem>.of(widget.items);
+    if (canEdit && _previewTextRegion != null) {
+      visibleItems[widget.selectedIndex!] = visibleItems[widget.selectedIndex!]
+          .copyWith(textRegion: _previewTextRegion);
+    }
 
     return Container(
       decoration: BoxDecoration(
@@ -453,9 +494,9 @@ class _ImageWithBoxesState extends State<ImageWithBoxes> {
                             return Stack(
                               children: [
                                 Positioned.fill(
-                                  child: Image.asset(
-                                    widget.imagePath,
-                                    fit: BoxFit.fill,
+                                  child: _ViewerImage(
+                                    path: widget.imagePath,
+                                    bytes: widget.imageBytes,
                                   ),
                                 ),
                                 if (canEdit)
@@ -476,7 +517,7 @@ class _ImageWithBoxesState extends State<ImageWithBoxes> {
                                   child: IgnorePointer(
                                     child: CustomPaint(
                                       painter: BBoxPainter(
-                                        items: widget.items,
+                                        items: visibleItems,
                                         selectedIndex: widget.selectedIndex,
                                         bbox: widget.bbox,
                                         isEditing: canEdit,
@@ -631,12 +672,15 @@ class _ImageWithBoxesState extends State<ImageWithBoxes> {
     }
 
     editedRect = _normalizeAndClampRect(editedRect, surfaceSize);
-    widget.onTextRegionChanged?.call(
-      _screenRectToTextRegion(editedRect, surfaceSize),
-    );
+    setState(() {
+      _previewTextRegion = _screenRectToTextRegion(editedRect, surfaceSize);
+    });
   }
 
   void _endDrag() {
+    if (_previewTextRegion != null) {
+      widget.onTextRegionChanged?.call(_previewTextRegion!);
+    }
     _dragMode = null;
     _dragStartRect = null;
     _dragStartPosition = null;
@@ -907,5 +951,23 @@ class _HintPill extends StatelessWidget {
         child: Text('Select an OCR result to show its bounding box'),
       ),
     );
+  }
+}
+
+class _ViewerImage extends StatelessWidget {
+  final String path;
+  final Uint8List? bytes;
+
+  const _ViewerImage({required this.path, this.bytes});
+
+  @override
+  Widget build(BuildContext context) {
+    if (bytes != null) {
+      return Image.memory(bytes!, fit: BoxFit.fill);
+    }
+    if (path.startsWith('assets/')) {
+      return Image.asset(path, fit: BoxFit.fill);
+    }
+    return const ColoredBox(color: Color(0xFFE5EAF0));
   }
 }
