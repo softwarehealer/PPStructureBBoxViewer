@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -13,6 +14,8 @@ import '../widgets/image_with_boxes.dart';
 import '../widgets/ocr_list_widget.dart';
 
 enum ViewerMode { images, pdf, imported }
+
+enum ViewerEntryPoint { ppstructureViewer, customViewer, processor }
 
 enum _JsonSource { files, paste }
 
@@ -31,7 +34,14 @@ class _ResolvedJsonInput {
 }
 
 class OcrViewerScreen extends StatefulWidget {
-  const OcrViewerScreen({super.key});
+  final ViewerEntryPoint entryPoint;
+  final String title;
+
+  const OcrViewerScreen({
+    super.key,
+    this.entryPoint = ViewerEntryPoint.ppstructureViewer,
+    this.title = 'OCR Box Viewer',
+  });
 
   @override
   State<OcrViewerScreen> createState() => _OcrViewerScreenState();
@@ -57,8 +67,24 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
   ViewerMode viewerMode = ViewerMode.images;
   bool isLoading = false;
   String? errorMessage;
+  Timer? _processingTimer;
+  DateTime? _processingStartedAt;
+  Duration _processingElapsed = Duration.zero;
+  Duration? _processingEstimate;
+  int? _processingPageEstimate;
 
   bool get _isCustomMode => viewerMode == ViewerMode.imported;
+
+  bool get _isProcessor => widget.entryPoint == ViewerEntryPoint.processor;
+
+  bool get _isCustomViewer =>
+      widget.entryPoint == ViewerEntryPoint.customViewer;
+
+  bool get _showProcessAction => _isProcessor;
+
+  bool get _showViewerModeTabs => !_isProcessor && !_isCustomViewer;
+
+  bool get _showCustomModeTab => _isCustomViewer;
 
   List<_ViewerPageSpec> get _activePages =>
       _isCustomMode ? customPages : importedPages;
@@ -84,6 +110,9 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
   @override
   void initState() {
     super.initState();
+    if (_isCustomViewer) {
+      viewerMode = ViewerMode.imported;
+    }
   }
 
   @override
@@ -93,6 +122,7 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
 
   @override
   void dispose() {
+    _processingTimer?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -292,6 +322,80 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
     _saveEditingSelected();
   }
 
+  Future<void> _deleteItem(int index) async {
+    await _deleteField(pageIndex: selectedPageIndex, itemIndex: index);
+  }
+
+  Future<void> _deletePdfItem(_PdfFieldEntry entry) async {
+    await _deleteField(pageIndex: entry.pageIndex, itemIndex: entry.itemIndex);
+  }
+
+  Future<void> _deleteSelectedItem() async {
+    final selected = selectedIndex;
+    if (selected == null) return;
+    await _deleteField(pageIndex: selectedPageIndex, itemIndex: selected);
+  }
+
+  Future<void> _deleteField({
+    required int pageIndex,
+    required int itemIndex,
+  }) async {
+    final activeData = _activePageData;
+    if (pageIndex < 0 || pageIndex >= activeData.length) return;
+    final page = activeData[pageIndex];
+    if (page == null || itemIndex < 0 || itemIndex >= page.res.length) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete field?'),
+        content: Text(
+          'Delete "${page.res[itemIndex].text}" from ${_activePages[pageIndex].label}?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.of(context).pop(true),
+            icon: const Icon(Icons.delete_outline),
+            label: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    final updatedItems = List<OcrItem>.of(page.res)..removeAt(itemIndex);
+    final updatedPage = page.copyWith(res: updatedItems);
+    setState(() {
+      activeData[pageIndex] = updatedPage;
+      if (selectedPageIndex == pageIndex) {
+        data = updatedPage;
+      }
+      if (selectedPageIndex == pageIndex && selectedIndex != null) {
+        if (selectedIndex == itemIndex) {
+          selectedIndex = null;
+          editingIndex = null;
+          draftTextRegion = null;
+          draftText = null;
+        } else if (selectedIndex! > itemIndex) {
+          selectedIndex = selectedIndex! - 1;
+        }
+      }
+      if (selectedPageIndex == pageIndex && editingIndex != null) {
+        if (editingIndex == itemIndex) {
+          editingIndex = null;
+          draftTextRegion = null;
+          draftText = null;
+        } else if (editingIndex! > itemIndex) {
+          editingIndex = editingIndex! - 1;
+        }
+      }
+    });
+  }
+
   void _createField() {
     final page = data;
     if (page == null) return;
@@ -468,7 +572,18 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
     );
     if (files.isEmpty) return;
 
-    final file = files.first;
+    final pdfFiles = files
+        .where((file) => file.name.toLowerCase().endsWith('.pdf'))
+        .toList();
+    if (pdfFiles.isNotEmpty && files.length > 1) {
+      setState(() {
+        errorMessage = 'Select either one PDF or one/more images, not both.';
+      });
+      return;
+    }
+
+    final estimatedPages = pdfFiles.isEmpty ? files.length : null;
+    _startProcessingTimer(estimatedPages);
     setState(() {
       isLoading = true;
       errorMessage = null;
@@ -480,7 +595,7 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
     });
 
     try {
-      final response = await _apiClient.processFile(file);
+      final response = await _apiClient.processFiles(files);
       if (response.pages.isEmpty) {
         throw const PPStructureApiException(
           'PPStructure API returned no pages.',
@@ -492,13 +607,17 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
       final imageBytes = <Uint8List?>[];
       for (var index = 0; index < response.pages.length; index++) {
         final apiPage = response.pages[index];
-        final label = response.isPdf ? 'Page ${index + 1}' : 'API Image';
+        final label = response.isPdf
+            ? 'Page ${index + 1}'
+            : 'Image ${index + 1}';
         pages.add(
           _ViewerPageSpec(
             key: 'api-${response.filename}-$index',
             label: label,
             imageAsset: apiPage.imageName,
-            jsonAsset: 'API: ${apiPage.imageName}',
+            jsonAsset: apiPage.success
+                ? 'API: ${apiPage.imageName}'
+                : 'API error: ${apiPage.imageName}',
           ),
         );
         pageData.add(
@@ -526,7 +645,9 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
         draftText = null;
         data = pageData.first;
         isLoading = false;
-        errorMessage = null;
+        errorMessage = response.failedPages > 0
+            ? '${response.failedPages} page${response.failedPages == 1 ? '' : 's'} failed. Select each empty/error page for details in server logs.'
+            : null;
       });
     } catch (error) {
       if (!mounted) return;
@@ -534,7 +655,35 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
         isLoading = false;
         errorMessage = error.toString();
       });
+    } finally {
+      _stopProcessingTimer();
     }
+  }
+
+  void _startProcessingTimer(int? pageCount) {
+    _processingTimer?.cancel();
+    _processingStartedAt = DateTime.now();
+    _processingElapsed = Duration.zero;
+    _processingPageEstimate = pageCount;
+    _processingEstimate = pageCount == null
+        ? null
+        : _estimateProcessingDuration(pageCount);
+    _processingTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || _processingStartedAt == null) return;
+      setState(() {
+        _processingElapsed = DateTime.now().difference(_processingStartedAt!);
+      });
+    });
+  }
+
+  void _stopProcessingTimer() {
+    _processingTimer?.cancel();
+    _processingTimer = null;
+  }
+
+  Duration _estimateProcessingDuration(int pageCount) {
+    if (pageCount <= 0) return const Duration(seconds: 15);
+    return Duration(seconds: 15 + 8 + ((pageCount - 1) * 7));
   }
 
   Future<void> _importFiles() async {
@@ -878,6 +1027,8 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
         child: Column(
           children: [
             _Header(
+              title: widget.title,
+              onBack: () => Navigator.of(context).maybePop(),
               pageLabel: viewerMode == ViewerMode.pdf
                   ? 'PDF'
                   : selectedPage?.label ?? 'Imported',
@@ -895,6 +1046,9 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
               canReplace: _activePages.isNotEmpty,
               onReplaceImage: _replaceCurrentImage,
               onReplaceJson: _replaceCurrentJson,
+              showViewerModeTabs: _showViewerModeTabs,
+              showCustomModeTab: _showCustomModeTab,
+              showProcessAction: _showProcessAction,
               onProcessWithApi: _processWithApi,
               onClear: _clearWorkingSet,
             ),
@@ -922,7 +1076,13 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
     List<int> filteredIndexes,
   ) {
     if (isLoading) {
-      return const Center(child: CircularProgressIndicator());
+      return Center(
+        child: _ProcessingStatus(
+          elapsed: _processingElapsed,
+          estimate: _processingEstimate,
+          pageEstimate: _processingPageEstimate,
+        ),
+      );
     }
 
     if (_activePages.isEmpty) {
@@ -941,17 +1101,30 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
               ),
               const SizedBox(height: 16),
             ],
-            FilledButton.icon(
-              onPressed: _processWithApi,
-              icon: const Icon(Icons.cloud_upload_outlined),
-              label: const Text('Process via API'),
-            ),
-            const SizedBox(height: 10),
-            OutlinedButton.icon(
-              onPressed: _importFiles,
-              icon: const Icon(Icons.folder_open),
-              label: const Text('Import images and JSON'),
-            ),
+            if (_showProcessAction)
+              FilledButton.icon(
+                onPressed: _processWithApi,
+                icon: const Icon(Icons.cloud_upload_outlined),
+                label: const Text('Process via API'),
+              )
+            else
+              FilledButton.icon(
+                onPressed: _importFiles,
+                icon: const Icon(Icons.folder_open),
+                label: Text(
+                  _isCustomViewer
+                      ? 'Import custom files'
+                      : 'Import images and JSON',
+                ),
+              ),
+            if (_showProcessAction) ...[
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: _importFiles,
+                icon: const Icon(Icons.folder_open),
+                label: const Text('Import existing JSON'),
+              ),
+            ],
           ],
         ),
       );
@@ -986,9 +1159,17 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
                   ),
                   const SizedBox(height: 20),
                   FilledButton.icon(
-                    onPressed: _importFiles,
-                    icon: const Icon(Icons.folder_open),
-                    label: const Text('Import files'),
+                    onPressed: _showProcessAction
+                        ? _processWithApi
+                        : _importFiles,
+                    icon: Icon(
+                      _showProcessAction
+                          ? Icons.cloud_upload_outlined
+                          : Icons.folder_open,
+                    ),
+                    label: Text(
+                      _showProcessAction ? 'Process via API' : 'Import files',
+                    ),
                   ),
                 ],
               ),
@@ -1031,6 +1212,7 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
             onDraftTextChanged: _updateDraftText,
             onDraftRectChanged: _updateDraftRect,
             onSaveEdit: _saveEditingSelected,
+            onDeleteSelected: _deleteSelectedItem,
             onCreateField: _createField,
             onCopyJson: _copyCurrentJson,
             child: viewerMode == ViewerMode.pdf
@@ -1043,6 +1225,7 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
                     onTap: _selectPdfItem,
                     onEdit: _startEditingPdfItem,
                     onSave: _saveEditingPdfItem,
+                    onDelete: _deletePdfItem,
                   )
                 : OcrListWidget(
                     items: page.res,
@@ -1052,6 +1235,7 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
                     onTap: _selectItem,
                     onEdit: _startEditingItem,
                     onSave: _saveEditingItem,
+                    onDelete: _deleteItem,
                   ),
           ),
         ),
@@ -1104,13 +1288,80 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
   }
 }
 
+class _ProcessingStatus extends StatelessWidget {
+  final Duration elapsed;
+  final Duration? estimate;
+  final int? pageEstimate;
+
+  const _ProcessingStatus({
+    required this.elapsed,
+    required this.estimate,
+    required this.pageEstimate,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final progress = estimate == null || estimate!.inMilliseconds == 0
+        ? null
+        : (elapsed.inMilliseconds / estimate!.inMilliseconds).clamp(0.0, 1.0);
+
+    return Container(
+      width: 420,
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: const Color(0xFFE3E7EC)),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 3),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'Processing with PPStructure',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          LinearProgressIndicator(value: progress),
+          const SizedBox(height: 12),
+          Text(
+            estimate == null
+                ? 'Elapsed ${_formatDuration(elapsed)}. PDF page count is being determined by the backend.'
+                : 'Elapsed ${_formatDuration(elapsed)} of estimated ${_formatDuration(estimate!)} for ${pageEstimate ?? 0} page${pageEstimate == 1 ? '' : 's'}.',
+            style: theme.textTheme.bodyMedium?.copyWith(color: Colors.black54),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _Header extends StatelessWidget {
+  final String title;
+  final VoidCallback? onBack;
   final String pageLabel;
   final int totalCount;
   final int visibleCount;
   final OcrItem? selectedItem;
 
   const _Header({
+    required this.title,
+    this.onBack,
     required this.pageLabel,
     required this.totalCount,
     required this.visibleCount,
@@ -1131,6 +1382,14 @@ class _Header extends StatelessWidget {
       ),
       child: Row(
         children: [
+          if (onBack != null) ...[
+            IconButton(
+              tooltip: 'Back',
+              onPressed: onBack,
+              icon: const Icon(Icons.arrow_back),
+            ),
+            const SizedBox(width: 4),
+          ],
           Container(
             width: 40,
             height: 40,
@@ -1150,7 +1409,7 @@ class _Header extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'OCR Box Viewer',
+                  title,
                   style: theme.textTheme.titleLarge?.copyWith(
                     fontWeight: FontWeight.w700,
                   ),
@@ -1208,6 +1467,9 @@ class _ViewerModeBar extends StatelessWidget {
   final ViewerMode mode;
   final ValueChanged<ViewerMode> onModeSelected;
   final bool canReplace;
+  final bool showViewerModeTabs;
+  final bool showCustomModeTab;
+  final bool showProcessAction;
   final VoidCallback onReplaceImage;
   final VoidCallback onReplaceJson;
   final VoidCallback onProcessWithApi;
@@ -1217,6 +1479,9 @@ class _ViewerModeBar extends StatelessWidget {
     required this.mode,
     required this.onModeSelected,
     required this.canReplace,
+    required this.showViewerModeTabs,
+    required this.showCustomModeTab,
+    required this.showProcessAction,
     required this.onReplaceImage,
     required this.onReplaceJson,
     required this.onProcessWithApi,
@@ -1231,34 +1496,42 @@ class _ViewerModeBar extends StatelessWidget {
       alignment: Alignment.centerLeft,
       child: Row(
         children: [
-          SegmentedButton<ViewerMode>(
-            segments: const [
-              ButtonSegment(
-                value: ViewerMode.images,
-                icon: Icon(Icons.image_outlined),
-                label: Text('PPStructure Image'),
-              ),
-              ButtonSegment(
-                value: ViewerMode.pdf,
-                icon: Icon(Icons.picture_as_pdf_outlined),
-                label: Text('PPStructure PDF'),
-              ),
-              ButtonSegment(
-                value: ViewerMode.imported,
-                icon: Icon(Icons.folder_open),
-                label: Text('Import Custom'),
-              ),
-            ],
-            selected: {mode},
-            onSelectionChanged: (selection) => onModeSelected(selection.first),
-          ),
-          const SizedBox(width: 10),
-          FilledButton.icon(
-            onPressed: onProcessWithApi,
-            icon: const Icon(Icons.cloud_upload_outlined),
-            label: const Text('Process via API'),
-          ),
-          const SizedBox(width: 10),
+          if (showViewerModeTabs || showCustomModeTab) ...[
+            SegmentedButton<ViewerMode>(
+              segments: [
+                if (showViewerModeTabs) ...const [
+                  ButtonSegment(
+                    value: ViewerMode.images,
+                    icon: Icon(Icons.image_outlined),
+                    label: Text('PPStructure Image'),
+                  ),
+                  ButtonSegment(
+                    value: ViewerMode.pdf,
+                    icon: Icon(Icons.picture_as_pdf_outlined),
+                    label: Text('PPStructure PDF'),
+                  ),
+                ],
+                if (showCustomModeTab)
+                  const ButtonSegment(
+                    value: ViewerMode.imported,
+                    icon: Icon(Icons.folder_open),
+                    label: Text('Custom Viewer'),
+                  ),
+              ],
+              selected: {mode},
+              onSelectionChanged: (selection) =>
+                  onModeSelected(selection.first),
+            ),
+            const SizedBox(width: 10),
+          ],
+          if (showProcessAction) ...[
+            FilledButton.icon(
+              onPressed: onProcessWithApi,
+              icon: const Icon(Icons.cloud_upload_outlined),
+              label: const Text('Process via API'),
+            ),
+            const SizedBox(width: 10),
+          ],
           IconButton.filledTonal(
             tooltip: 'Replace current image',
             onPressed: canReplace ? onReplaceImage : null,
@@ -1364,6 +1637,7 @@ class _InspectorPanel extends StatelessWidget {
   final ValueChanged<String> onDraftTextChanged;
   final ValueChanged<Rect> onDraftRectChanged;
   final VoidCallback onSaveEdit;
+  final VoidCallback onDeleteSelected;
   final VoidCallback onCreateField;
   final VoidCallback onCopyJson;
   final Widget child;
@@ -1379,6 +1653,7 @@ class _InspectorPanel extends StatelessWidget {
     required this.onDraftTextChanged,
     required this.onDraftRectChanged,
     required this.onSaveEdit,
+    required this.onDeleteSelected,
     required this.onCreateField,
     required this.onCopyJson,
     required this.child,
@@ -1478,6 +1753,7 @@ class _InspectorPanel extends StatelessWidget {
                     onTextChanged: onDraftTextChanged,
                     onRectChanged: onDraftRectChanged,
                     onSaveEdit: onSaveEdit,
+                    onDelete: onDeleteSelected,
                   ),
                 ],
               ],
@@ -1514,6 +1790,7 @@ class _PdfConsolidatedList extends StatelessWidget {
   final ValueChanged<_PdfFieldEntry> onTap;
   final ValueChanged<_PdfFieldEntry> onEdit;
   final ValueChanged<_PdfFieldEntry> onSave;
+  final ValueChanged<_PdfFieldEntry> onDelete;
 
   const _PdfConsolidatedList({
     required this.entries,
@@ -1524,6 +1801,7 @@ class _PdfConsolidatedList extends StatelessWidget {
     required this.onTap,
     required this.onEdit,
     required this.onSave,
+    required this.onDelete,
   });
 
   @override
@@ -1610,6 +1888,12 @@ class _PdfConsolidatedList extends StatelessWidget {
                           size: 18,
                         ),
                       ),
+                      const SizedBox(width: 6),
+                      IconButton.filledTonal(
+                        tooltip: 'Delete field',
+                        onPressed: () => onDelete(entry),
+                        icon: const Icon(Icons.delete_outline, size: 18),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 8),
@@ -1694,6 +1978,7 @@ class _SelectedBoxEditor extends StatelessWidget {
   final ValueChanged<String> onTextChanged;
   final ValueChanged<Rect> onRectChanged;
   final VoidCallback onSaveEdit;
+  final VoidCallback onDelete;
 
   const _SelectedBoxEditor({
     required this.item,
@@ -1702,6 +1987,7 @@ class _SelectedBoxEditor extends StatelessWidget {
     required this.onTextChanged,
     required this.onRectChanged,
     required this.onSaveEdit,
+    required this.onDelete,
   });
 
   @override
@@ -1744,6 +2030,12 @@ class _SelectedBoxEditor extends StatelessWidget {
                   ).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),
                 ),
               ),
+              IconButton.filledTonal(
+                tooltip: 'Delete field',
+                onPressed: onDelete,
+                icon: const Icon(Icons.delete_outline, size: 18),
+              ),
+              const SizedBox(width: 8),
               if (isEditing)
                 FilledButton.icon(
                   onPressed: onSaveEdit,
@@ -1973,6 +2265,12 @@ List<ocr.Point> _rectToTextRegion(Rect rect) {
     ocr.Point(normalized.right, normalized.bottom),
     ocr.Point(normalized.left, normalized.bottom),
   ];
+}
+
+String _formatDuration(Duration duration) {
+  final minutes = duration.inMinutes;
+  final seconds = duration.inSeconds.remainder(60).toString().padLeft(2, '0');
+  return '$minutes:$seconds';
 }
 
 String _assetName(String path) {

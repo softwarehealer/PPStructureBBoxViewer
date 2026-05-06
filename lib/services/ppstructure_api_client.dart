@@ -16,11 +16,23 @@ class PPStructureApiClient {
   }) : processUri = Uri.parse('$baseUrl/process'),
        _client = client ?? http.Client();
 
-  Future<PPStructureProcessResponse> processFile(LocalPickedFile file) async {
-    final request = http.MultipartRequest('POST', processUri)
-      ..files.add(
-        http.MultipartFile.fromBytes('file', file.bytes, filename: file.name),
+  Future<PPStructureProcessResponse> processFile(LocalPickedFile file) {
+    return processFiles([file]);
+  }
+
+  Future<PPStructureProcessResponse> processFiles(
+    List<LocalPickedFile> files,
+  ) async {
+    if (files.isEmpty) {
+      throw const PPStructureApiException('Select at least one file.');
+    }
+
+    final request = http.MultipartRequest('POST', processUri);
+    for (final file in files) {
+      request.files.add(
+        http.MultipartFile.fromBytes('files', file.bytes, filename: file.name),
       );
+    }
 
     final streamed = await _client.send(request);
     final response = await http.Response.fromStream(streamed);
@@ -41,13 +53,21 @@ class PPStructureApiClient {
 class PPStructureProcessResponse {
   final String filename;
   final String inputType;
+  final String status;
   final int pageCount;
+  final int successfulPages;
+  final int failedPages;
+  final double? elapsedMs;
   final List<PPStructureProcessedPage> pages;
 
   const PPStructureProcessResponse({
     required this.filename,
     required this.inputType,
+    required this.status,
     required this.pageCount,
+    required this.successfulPages,
+    required this.failedPages,
+    this.elapsedMs,
     required this.pages,
   });
 
@@ -62,9 +82,19 @@ class PPStructureProcessResponse {
     return PPStructureProcessResponse(
       filename: json['filename']?.toString() ?? 'upload',
       inputType: json['input_type']?.toString() ?? 'image',
+      status: json['status']?.toString() ?? 'completed',
       pageCount: json['page_count'] is num
           ? (json['page_count'] as num).toInt()
           : pagesJson.length,
+      successfulPages: json['successful_pages'] is num
+          ? (json['successful_pages'] as num).toInt()
+          : pagesJson.length,
+      failedPages: json['failed_pages'] is num
+          ? (json['failed_pages'] as num).toInt()
+          : 0,
+      elapsedMs: json['elapsed_ms'] is num
+          ? (json['elapsed_ms'] as num).toDouble()
+          : null,
       pages: pagesJson
           .whereType<Map<String, dynamic>>()
           .map(PPStructureProcessedPage.fromJson)
@@ -78,6 +108,8 @@ class PPStructureProcessedPage {
   final String imageName;
   final String imageMime;
   final Uint8List imageBytes;
+  final bool success;
+  final String? error;
   final OcrPageResult viewerResult;
   final Object? rawResult;
 
@@ -86,6 +118,8 @@ class PPStructureProcessedPage {
     required this.imageName,
     required this.imageMime,
     required this.imageBytes,
+    required this.success,
+    this.error,
     required this.viewerResult,
     this.rawResult,
   });
@@ -105,6 +139,8 @@ class PPStructureProcessedPage {
       imageName: json['image_name']?.toString() ?? 'page.png',
       imageMime: json['image_mime']?.toString() ?? 'image/png',
       imageBytes: base64.decode(json['image_base64']?.toString() ?? ''),
+      success: json['success'] != false,
+      error: json['error']?.toString(),
       viewerResult: OcrPageResult.fromJson(viewerResult),
       rawResult: json['raw_result'],
     );

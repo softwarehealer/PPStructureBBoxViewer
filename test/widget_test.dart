@@ -16,16 +16,17 @@ Future<void> pumpLoadedApp(WidgetTester tester) async {
 }
 
 void main() {
-  testWidgets('loads OCR viewer shell and controls', (
+  testWidgets('loads OCR workspace landing features', (
     WidgetTester tester,
   ) async {
     await pumpLoadedApp(tester);
 
-    expect(find.text('OCR Box Viewer'), findsOneWidget);
-    expect(find.text('Import images and JSON'), findsOneWidget);
-    expect(find.textContaining('visible of'), findsOneWidget);
-    expect(find.text('PPStructure Image'), findsOneWidget);
-    expect(find.text('PPStructure PDF'), findsOneWidget);
-    expect(find.text('Import Custom'), findsOneWidget);
+    expect(find.text('OCR Workspace'), findsOneWidget);
+    expect(find.text('PPStructure Viewer'), findsOneWidget);
+    expect(find.text('Custom Viewer'), findsOneWidget);
+    expect(find.text('PPStructure Processor'), findsOneWidget);
+    expect(find.text('Image to PDF'), findsOneWidget);
+    expect(find.text('PDF Splitter'), findsOneWidget);
+    expect(find.text('Disabled'), findsWidgets);
   });
 }

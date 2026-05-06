@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
-import 'screens/ocr_viewer_screen.dart';
+
+import 'screens/landing_screen.dart';
 
 void main() {
   runApp(const MyApp());
@@ -13,7 +14,7 @@ class MyApp extends StatelessWidget {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: ThemeData(fontFamily: 'Roboto'),
-      home: const OcrViewerScreen(),
+      home: const LandingScreen(),
     );
   }
 }

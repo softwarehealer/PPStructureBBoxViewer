@@ -10,6 +10,7 @@ class OcrListWidget extends StatelessWidget {
   final ValueChanged<int> onTap;
   final ValueChanged<int>? onEdit;
   final ValueChanged<int>? onSave;
+  final ValueChanged<int>? onDelete;
 
   const OcrListWidget({
     super.key,
@@ -20,6 +21,7 @@ class OcrListWidget extends StatelessWidget {
     required this.onTap,
     this.onEdit,
     this.onSave,
+    this.onDelete,
   });
 
   @override
@@ -104,6 +106,12 @@ class OcrListWidget extends StatelessWidget {
                           isEditing ? Icons.check : Icons.edit_outlined,
                           size: 18,
                         ),
+                      ),
+                      const SizedBox(width: 6),
+                      IconButton.filledTonal(
+                        tooltip: 'Delete field',
+                        onPressed: () => onDelete?.call(originalIndex),
+                        icon: const Icon(Icons.delete_outline, size: 18),
                       ),
                     ],
                   ),
