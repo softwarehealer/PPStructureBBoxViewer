@@ -8,6 +8,7 @@ import '../models/ocr_page_result.dart';
 import '../models/point.dart' as ocr;
 import '../services/generic_json_parser.dart';
 import '../services/local_file_picker.dart';
+import '../services/ppstructure_api_client.dart';
 import '../widgets/image_with_boxes.dart';
 import '../widgets/ocr_list_widget.dart';
 
@@ -22,6 +23,13 @@ class _JsonInput {
   const _JsonInput({required this.name, required this.text});
 }
 
+class _ResolvedJsonInput {
+  final String name;
+  final Object? value;
+
+  const _ResolvedJsonInput({required this.name, required this.value});
+}
+
 class OcrViewerScreen extends StatefulWidget {
   const OcrViewerScreen({super.key});
 
@@ -31,6 +39,7 @@ class OcrViewerScreen extends StatefulWidget {
 
 class _OcrViewerScreenState extends State<OcrViewerScreen> {
   final TextEditingController _searchController = TextEditingController();
+  final PPStructureApiClient _apiClient = PPStructureApiClient();
 
   OcrPageResult? data;
   final List<_ViewerPageSpec> importedPages = [];
@@ -338,7 +347,18 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
       if (path == null || path.isEmpty) {
         _setTopLevelValue(exported, item.text, value);
       } else {
-        _setNestedValue(exported, path, value, replacementKey: item.text);
+        final isStructuredTextRegion =
+            item.sourceBoxFormat == 'paddle_text_region';
+        _setNestedValue(
+          exported,
+          path,
+          value,
+          replacementKey: isStructuredTextRegion ? null : item.text,
+        );
+        final textPath = item.sourceTextPath;
+        if (isStructuredTextRegion && textPath != null) {
+          _setNestedValue(exported, textPath, item.text);
+        }
       }
     }
     return exported ?? page.toJson();
@@ -441,6 +461,82 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
     });
   }
 
+  Future<void> _processWithApi() async {
+    final files = await pickLocalFiles(
+      extensions: const ['pdf', 'png', 'jpg', 'jpeg', 'webp'],
+      dialogTitle: 'Select PDF or image for PPStructure API',
+    );
+    if (files.isEmpty) return;
+
+    final file = files.first;
+    setState(() {
+      isLoading = true;
+      errorMessage = null;
+      selectedPageIndex = 0;
+      selectedIndex = null;
+      editingIndex = null;
+      draftTextRegion = null;
+      draftText = null;
+    });
+
+    try {
+      final response = await _apiClient.processFile(file);
+      if (response.pages.isEmpty) {
+        throw const PPStructureApiException(
+          'PPStructure API returned no pages.',
+        );
+      }
+
+      final pages = <_ViewerPageSpec>[];
+      final pageData = <OcrPageResult?>[];
+      final imageBytes = <Uint8List?>[];
+      for (var index = 0; index < response.pages.length; index++) {
+        final apiPage = response.pages[index];
+        final label = response.isPdf ? 'Page ${index + 1}' : 'API Image';
+        pages.add(
+          _ViewerPageSpec(
+            key: 'api-${response.filename}-$index',
+            label: label,
+            imageAsset: apiPage.imageName,
+            jsonAsset: 'API: ${apiPage.imageName}',
+          ),
+        );
+        pageData.add(
+          apiPage.viewerResult.copyWith(sourceJson: apiPage.rawResult),
+        );
+        imageBytes.add(apiPage.imageBytes);
+      }
+
+      if (!mounted) return;
+      setState(() {
+        viewerMode = response.isPdf ? ViewerMode.pdf : ViewerMode.images;
+        importedPages
+          ..clear()
+          ..addAll(pages);
+        importedPageData
+          ..clear()
+          ..addAll(pageData);
+        importedImageBytes
+          ..clear()
+          ..addAll(imageBytes);
+        selectedPageIndex = 0;
+        selectedIndex = null;
+        editingIndex = null;
+        draftTextRegion = null;
+        draftText = null;
+        data = pageData.first;
+        isLoading = false;
+        errorMessage = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        isLoading = false;
+        errorMessage = error.toString();
+      });
+    }
+  }
+
   Future<void> _importFiles() async {
     final imageFiles = await pickLocalFiles(
       extensions: const ['png', 'jpg', 'jpeg', 'webp'],
@@ -451,7 +547,13 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
     final jsonInputs = await _pickJsonInputs(imageFiles.length);
     if (jsonInputs.isEmpty) return;
 
-    if (jsonInputs.length != imageFiles.length) {
+    final resolvedJsonInputs = _resolveJsonInputsForImages(
+      jsonInputs,
+      imageFiles.length,
+    );
+    if (resolvedJsonInputs == null) return;
+
+    if (resolvedJsonInputs.length != imageFiles.length) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -467,23 +569,8 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
     final loaded = <OcrPageResult?>[];
     final imageBytes = <Uint8List?>[];
     for (var index = 0; index < imageFiles.length; index++) {
-      final jsonInput = jsonInputs[index];
+      final jsonInput = resolvedJsonInputs[index];
       final imageFile = imageFiles[index];
-      final jsonString = jsonInput.text;
-      late final Object? parsed;
-      try {
-        parsed = json.decode(jsonString);
-      } on FormatException catch (error) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Invalid JSON for image ${index + 1}: ${error.message}',
-            ),
-          ),
-        );
-        return;
-      }
       final label = 'Imported ${index + 1}';
       pages.add(
         _ViewerPageSpec(
@@ -493,7 +580,7 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
           jsonAsset: jsonInput.name,
         ),
       );
-      loaded.add(_parseImportedJson(parsed, pageName: jsonInput.name));
+      loaded.add(_parseImportedJson(jsonInput.value, pageName: jsonInput.name));
       imageBytes.add(imageFile.bytes);
     }
 
@@ -519,6 +606,99 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
       data = targetData.first;
       isLoading = false;
       errorMessage = null;
+    });
+  }
+
+  List<_ResolvedJsonInput>? _resolveJsonInputsForImages(
+    List<_JsonInput> inputs,
+    int imageCount,
+  ) {
+    final parsed = <_ResolvedJsonInput>[];
+    for (var index = 0; index < inputs.length; index++) {
+      final input = inputs[index];
+      try {
+        parsed.add(
+          _ResolvedJsonInput(name: input.name, value: json.decode(input.text)),
+        );
+      } on FormatException catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Invalid JSON ${index + 1}: ${error.message}'),
+            ),
+          );
+        }
+        return null;
+      }
+    }
+
+    if (parsed.length == 1 && imageCount > 1 && parsed.first.value is List) {
+      final list = parsed.first.value as List;
+      if (list.length == imageCount) {
+        return [
+          for (var index = 0; index < list.length; index++)
+            _ResolvedJsonInput(
+              name: '${parsed.first.name} [${index + 1}]',
+              value: list[index],
+            ),
+        ];
+      }
+    }
+
+    return parsed;
+  }
+
+  Future<void> _replaceCurrentImage() async {
+    final page = selectedPage;
+    if (page == null) return;
+
+    final files = await pickLocalFiles(
+      extensions: const ['png', 'jpg', 'jpeg', 'webp'],
+      dialogTitle: 'Select replacement image',
+    );
+    if (files.isEmpty) return;
+
+    final file = files.first;
+    setState(() {
+      _activePages[selectedPageIndex] = page.copyWith(
+        imageAsset: file.path ?? file.name,
+      );
+      _activeImageBytes[selectedPageIndex] = file.bytes;
+    });
+  }
+
+  Future<void> _replaceCurrentJson() async {
+    if (selectedPageIndex < 0 || selectedPageIndex >= _activePageData.length) {
+      return;
+    }
+
+    final inputs = await _pickJsonInputs(1);
+    if (inputs.isEmpty) return;
+
+    final resolved = _resolveJsonInputsForImages(inputs, _activePages.length);
+    if (resolved == null || resolved.isEmpty) return;
+
+    final jsonInput = resolved.length == _activePages.length
+        ? resolved[selectedPageIndex]
+        : resolved.first;
+    final updatedPage = _parseImportedJson(
+      jsonInput.value,
+      pageName: jsonInput.name,
+    );
+    final currentPage = selectedPage;
+
+    setState(() {
+      if (currentPage != null) {
+        _activePages[selectedPageIndex] = currentPage.copyWith(
+          jsonAsset: jsonInput.name,
+        );
+      }
+      _activePageData[selectedPageIndex] = updatedPage;
+      data = updatedPage;
+      selectedIndex = null;
+      editingIndex = null;
+      draftTextRegion = null;
+      draftText = null;
     });
   }
 
@@ -712,6 +892,10 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
             _ViewerModeBar(
               mode: viewerMode,
               onModeSelected: _setViewerMode,
+              canReplace: _activePages.isNotEmpty,
+              onReplaceImage: _replaceCurrentImage,
+              onReplaceJson: _replaceCurrentJson,
+              onProcessWithApi: _processWithApi,
               onClear: _clearWorkingSet,
             ),
             if (viewerMode != ViewerMode.pdf && _activePages.isNotEmpty)
@@ -737,18 +921,40 @@ class _OcrViewerScreenState extends State<OcrViewerScreen> {
     OcrPageResult? page,
     List<int> filteredIndexes,
   ) {
-    if (_activePages.isEmpty) {
-      return Center(
-        child: FilledButton.icon(
-          onPressed: _importFiles,
-          icon: const Icon(Icons.folder_open),
-          label: const Text('Import images and JSON'),
-        ),
-      );
-    }
-
     if (isLoading) {
       return const Center(child: CircularProgressIndicator());
+    }
+
+    if (_activePages.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (errorMessage != null) ...[
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: Text(
+                  errorMessage!,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: theme.colorScheme.error),
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
+            FilledButton.icon(
+              onPressed: _processWithApi,
+              icon: const Icon(Icons.cloud_upload_outlined),
+              label: const Text('Process via API'),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: _importFiles,
+              icon: const Icon(Icons.folder_open),
+              label: const Text('Import images and JSON'),
+            ),
+          ],
+        ),
+      );
     }
 
     if (errorMessage != null || page == null) {
@@ -1001,11 +1207,19 @@ class _Header extends StatelessWidget {
 class _ViewerModeBar extends StatelessWidget {
   final ViewerMode mode;
   final ValueChanged<ViewerMode> onModeSelected;
+  final bool canReplace;
+  final VoidCallback onReplaceImage;
+  final VoidCallback onReplaceJson;
+  final VoidCallback onProcessWithApi;
   final VoidCallback onClear;
 
   const _ViewerModeBar({
     required this.mode,
     required this.onModeSelected,
+    required this.canReplace,
+    required this.onReplaceImage,
+    required this.onReplaceJson,
+    required this.onProcessWithApi,
     required this.onClear,
   });
 
@@ -1039,6 +1253,24 @@ class _ViewerModeBar extends StatelessWidget {
             onSelectionChanged: (selection) => onModeSelected(selection.first),
           ),
           const SizedBox(width: 10),
+          FilledButton.icon(
+            onPressed: onProcessWithApi,
+            icon: const Icon(Icons.cloud_upload_outlined),
+            label: const Text('Process via API'),
+          ),
+          const SizedBox(width: 10),
+          IconButton.filledTonal(
+            tooltip: 'Replace current image',
+            onPressed: canReplace ? onReplaceImage : null,
+            icon: const Icon(Icons.image_search_outlined),
+          ),
+          const SizedBox(width: 6),
+          IconButton.filledTonal(
+            tooltip: 'Replace current JSON',
+            onPressed: canReplace ? onReplaceJson : null,
+            icon: const Icon(Icons.description_outlined),
+          ),
+          const SizedBox(width: 6),
           OutlinedButton.icon(
             onPressed: onClear,
             icon: const Icon(Icons.clear_all),
@@ -1711,6 +1943,20 @@ class _ViewerPageSpec {
     required this.imageAsset,
     required this.jsonAsset,
   });
+
+  _ViewerPageSpec copyWith({
+    String? key,
+    String? label,
+    String? imageAsset,
+    String? jsonAsset,
+  }) {
+    return _ViewerPageSpec(
+      key: key ?? this.key,
+      label: label ?? this.label,
+      imageAsset: imageAsset ?? this.imageAsset,
+      jsonAsset: jsonAsset ?? this.jsonAsset,
+    );
+  }
 }
 
 List<ocr.Point> _rectToTextRegion(Rect rect) {

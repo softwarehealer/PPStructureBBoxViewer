@@ -7,12 +7,14 @@ class CustomJsonField {
   final List<Point> textRegion;
   final List<Object> sourcePath;
   final String sourceBoxFormat;
+  final List<Object>? sourceTextPath;
 
   const CustomJsonField({
     required this.label,
     required this.textRegion,
     required this.sourcePath,
     required this.sourceBoxFormat,
+    this.sourceTextPath,
   });
 
   OcrItem toOcrItem() {
@@ -23,6 +25,7 @@ class CustomJsonField {
       textRegion: textRegion,
       sourcePath: sourcePath,
       sourceBoxFormat: sourceBoxFormat,
+      sourceTextPath: sourceTextPath,
     );
   }
 }

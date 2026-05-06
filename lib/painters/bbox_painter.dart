@@ -62,8 +62,8 @@ class BBoxPainter extends CustomPainter {
 }
 
 Rect scaleSourceRect(Rect sourceRect, Size size, List<double> bbox) {
-  final scaleX = size.width / bbox[2];
-  final scaleY = size.height / bbox[3];
+  final scaleX = size.width / (bbox[2]);
+  final scaleY = size.height / (bbox[3]);
   return Rect.fromLTRB(
     sourceRect.left * scaleX,
     sourceRect.top * scaleY,

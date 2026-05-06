@@ -41,6 +41,11 @@ void _collectBoxItems(
   List<Object> path,
   List<CustomJsonField> fields,
 ) {
+  if (value is Map<String, dynamic> && _looksLikePaddleResult(value)) {
+    _collectPaddleResult(value, path, fields);
+    return;
+  }
+
   final parsedRegion = _tryParseRegion(value);
   if (parsedRegion != null) {
     fields.add(
@@ -65,6 +70,33 @@ void _collectBoxItems(
     for (var index = 0; index < value.length; index++) {
       _collectBoxItems(value[index], [...path, index], fields);
     }
+  }
+}
+
+void _collectPaddleResult(
+  Map<String, dynamic> value,
+  List<Object> path,
+  List<CustomJsonField> fields,
+) {
+  final res = value['res'];
+  if (res is! List) return;
+
+  for (var index = 0; index < res.length; index++) {
+    final item = res[index];
+    if (item is! Map) continue;
+
+    final region = _tryParseRegion(item['text_region']);
+    if (region == null) continue;
+
+    fields.add(
+      CustomJsonField(
+        label: item['text']?.toString() ?? 'field_${fields.length + 1}',
+        textRegion: region.region,
+        sourcePath: [...path.skip(1), 'res', index, 'text_region'],
+        sourceBoxFormat: 'paddle_text_region',
+        sourceTextPath: [...path.skip(1), 'res', index, 'text'],
+      ),
+    );
   }
 }
 

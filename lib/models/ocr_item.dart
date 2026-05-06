@@ -9,6 +9,7 @@ class OcrItem {
   final List<Point> textRegion;
   final List<Object>? sourcePath;
   final String? sourceBoxFormat;
+  final List<Object>? sourceTextPath;
 
   OcrItem({
     required this.text,
@@ -17,6 +18,7 @@ class OcrItem {
     required this.textRegion,
     this.sourcePath,
     this.sourceBoxFormat,
+    this.sourceTextPath,
   });
 
   factory OcrItem.fromJson(Map<String, dynamic> json) {
@@ -39,6 +41,7 @@ class OcrItem {
     List<Point>? textRegion,
     List<Object>? sourcePath,
     String? sourceBoxFormat,
+    List<Object>? sourceTextPath,
   }) {
     return OcrItem(
       text: text ?? this.text,
@@ -47,6 +50,7 @@ class OcrItem {
       textRegion: textRegion ?? this.textRegion,
       sourcePath: sourcePath ?? this.sourcePath,
       sourceBoxFormat: sourceBoxFormat ?? this.sourceBoxFormat,
+      sourceTextPath: sourceTextPath ?? this.sourceTextPath,
     );
   }
 
